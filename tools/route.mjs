@@ -35,12 +35,14 @@ const LOG_PATH = resolve(HERE, "../docs/orchestration/routing-log.jsonl");
 // ---- モデルの役割。ユーザー方針: Codex系を主軸、Claudeは最小限。 ----
 // worker=実作業、reviewer=差分レビュー/監査、orchestrator=難所の直接処理。
 const ROLES = {
-  // 各役割の2番目は予備（第一希望が avoid_models で外れたときだけ使う）。
-  // 利用上限を早く使い切らないよう、予備は同じ格にとどめ（Sol 同士、Luna 同士）、重い gpt-6-astra は自動では選ばない。
-  worker_default: ["gpt-6-luna", "gpt-5.6-luna"], // 主力実装・整形・量産（GPT-6 世代に Terra は無いので Luna が担う）
-  worker_hard: ["gpt-6-sol", "gpt-6.1-sol"], // 技術難所の実装
-  reviewer: ["gpt-6.1-sol", "gpt-6-sol"], // 差分レビュー（別モデルで反証）。第一候補は gpt-6.1-sol、予備は gpt-6-sol
-  orchestrator: ["gpt-6-sol", "gpt-6.1-sol"], // 直接処理する場合の旗艦
+  // 2番目以降は予備。avoid_models で外れたとき、または Codex が model_not_found を返したとき（新モデルの段階配信中など）に順に使う。
+  // 2026-11 方針: gpt-6.2-astra（旗艦）は難所の直接処理（A）と、高リスク・独立案比較の審査（C/D）に自動で充てる。
+  // 通常のレビューと難所の実装は gpt-6.2-sol。量産は Luna のまま（6.2 世代に Luna は無い）。gpt-6.1-sol は使わない（ユーザー指定）。
+  worker_default: ["gpt-6-luna", "gpt-5.6-luna"], // 主力実装・整形・量産
+  worker_hard: ["gpt-6.2-sol"], // 技術難所の実装
+  reviewer: ["gpt-6.2-sol"], // 通常の差分レビュー（別モデルで反証）
+  reviewer_high: ["gpt-6.2-astra", "gpt-6.2-sol"], // 高リスク差分（D）と独立案の比較審査（C）
+  orchestrator: ["gpt-6.2-astra", "gpt-6.2-sol"], // 直接処理する場合の旗艦
   bulk: ["gpt-6-luna", "gpt-5.6-luna"], // 高ボリューム・cost-sensitive
 };
 
@@ -90,7 +92,7 @@ function decideMode(t) {
 
 // 利用可能な全モデル（役割の優先順を含めた候補プール）。avoid で全滅したときの拾い先。
 const ALL_MODELS = [...new Set([
-  ...ROLES.orchestrator, ...ROLES.worker_hard, ...ROLES.worker_default, ...ROLES.bulk, ...ROLES.reviewer,
+  ...ROLES.orchestrator, ...ROLES.worker_hard, ...ROLES.worker_default, ...ROLES.bulk, ...ROLES.reviewer, ...ROLES.reviewer_high,
 ])];
 
 function routeModels(mode, t) {
@@ -124,17 +126,17 @@ function routeModels(mode, t) {
     {
       // 比較の審査は最上位（レビュアーの第一候補）が担い、独立案は作成者と別モデルになるよう残りから出す。
       // 案出しは「主力1体＋上位1体」。互いに別モデルで、レビュアーとも分ける。
-      const reviewer = pickOr(ROLES.reviewer, "reviewer").slice(0, 1);
+      const reviewer = pickOr(ROLES.reviewer_high, "reviewer").slice(0, 1);
       const main = pickOr(ROLES.worker_default, "worker", reviewer).slice(0, 1);
       const hard = pickOr(ROLES.worker_hard, "worker", [...reviewer, ...main]).slice(0, 1);
       result = { orchestrator: pickOr(ROLES.orchestrator, "orchestrator"), worker: [...main, ...hard], reviewer };
     }
       break;
     case "D": {
-      // 作成者は主力(luna)、差分レビュアーは上位(sol)。強い側が弱い側の成果を検証する。
+      // 作成者は主力(luna)、差分レビュアーは旗艦(astra)。強い側が弱い側の成果を検証する。
       // 提案の「主力→Sol」に合わせ、作成者とレビュアーは必ず別モデルにする。
       const worker = pickOr(ROLES.worker_default, "worker");
-      result = { orchestrator: [], worker, reviewer: pickOr(ROLES.reviewer, "reviewer", worker) };
+      result = { orchestrator: [], worker, reviewer: pickOr(ROLES.reviewer_high, "reviewer", worker) };
       break;
     }
     case "E":
