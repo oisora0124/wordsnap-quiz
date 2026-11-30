@@ -124,15 +124,18 @@ const URL_QUERY_PATTERN = new RegExp(
   `\\b(https?://[^${URL_TERMINATORS}?#]+)\\?[^#${URL_TERMINATORS}]*`,
   "gi",
 );
-// `?w=` / `&w=` に加えて、文字列や行の先頭に置かれた `w=` も伏せる。
-// アプリは `w=...` 断片の貼り付けを正式な入力形式として受理しているため、
-// 利用者はその形のまま貼ってくる。
-const W_QUERY_PATTERN = new RegExp(`(^|[?&\\s])(w=)[^&#${URL_TERMINATORS}]*`, "gim");
+// 同期の貼り付け欄が受け付ける3形式は、クエリでも単独の断片でも伏せる。
+const W_QUERY_PATTERN = new RegExp(
+  `(^|[?&\\s\\p{Ps}\\p{Pi}<"'\\x60])((?:w|wordsnap|syncId)=)` +
+  // w="key" のように値だけを引用した場合も、開き引用符を残して値を伏せる。
+  `(["'\\x60](?=[a-z0-9_-]))?[^&#${URL_TERMINATORS}\\p{Pe}\\p{Pf}>"'\\x60]*`,
+  "gimu",
+);
 
 function redactSecrets(value) {
   let out = String(value || "")
     .replace(URL_QUERY_PATTERN, "$1?[伏せ字]")
-    .replace(W_QUERY_PATTERN, "$1$2[伏せ字]")
+    .replace(W_QUERY_PATTERN, "$1$2$3[伏せ字]")
     .replace(SECRET_PATTERN, "[伏せ字]")
     .replace(ACCOUNT_TOKEN_PATTERN, "[伏せ字]")
     .replace(CHALLENGE_PATTERN, "$1[伏せ字]");

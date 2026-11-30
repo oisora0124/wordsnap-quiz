@@ -689,6 +689,26 @@ function twoDeviceState(runtime, word, extra) {
   });
 }
 
+for (const addedFirst of [false, true]) {
+  test(`移動元に追加した同名カードを別に残し、新規カードの順序を保つ（${addedFirst ? "追加が先" : "移動が先"}）`, () => {
+    const original = twoDeviceWord({ deckId: "deckone" });
+    const moved = { ...original, term: "Apple", deckId: "decktwo", deckUpdatedAt: 2000 };
+    const added = { ...original, id: "wordtwo", stats: { correct: 0, wrong: 0 }, history: [] };
+    const other = { ...added, id: "wordthree", term: "pear" };
+    const words = addedFirst ? [added, other, moved] : [moved, other, added];
+    const local = twoDeviceState(runtime, original);
+    const remote = twoDeviceState(runtime, moved, { words });
+
+    const merged = runtime.mergeAppStates(local, remote, { normalized: true });
+    const newCard = ["wordtwo", "deckone", 0, 0];
+    const otherCard = ["wordthree", "deckone", 0, 0];
+    assert.deepEqual(Array.from(merged.words, (w) => [w.id, w.deckId, w.stats.correct, w.history.length]), [
+      ["wordone", "decktwo", 3, 1],
+      ...(addedFirst ? [newCard, otherCard] : [otherCard, newCard]),
+    ]);
+  });
+}
+
 test("2端末の往復: 単語帳の移動が反映され、往復しても元へ戻らない", () => {
   const runtime = makeWordRuntime();
   const knowsNothing = twoDeviceState(runtime, twoDeviceWord({ deckId: "deckone", deckUpdatedAt: 0 }));
