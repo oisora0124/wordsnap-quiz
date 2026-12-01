@@ -506,8 +506,9 @@ async function consumeRate(db, prefix, subject, now) {
     if (expired) {
       try {
         await db
-          .prepare("DELETE FROM rate_limits WHERE rl_key LIKE ? AND window_start <= ?")
-          .bind(`${prefix}:%`, cutoff)
+          // LIKE は主キー索引を使えず全表を読むので、接頭辞の範囲（':' の次は ';'）で絞る。
+          .prepare("DELETE FROM rate_limits WHERE rl_key >= ? AND rl_key < ? AND window_start <= ?")
+          .bind(`${prefix}:`, `${prefix};`, cutoff)
           .run();
       } catch {
         // 掃除の失敗は上限判定に影響させない。
@@ -708,8 +709,11 @@ const OPS = {
           )
           .bind(reg.credentialId, row.account_id, reg.publicKey, reg.alg, reg.signCount, reg.be ? 1 : 0, reg.bs ? 1 : 0, ctx.now, ctx.now),
       ]);
-    } catch {
-      throw new Deny(); // credential_id の重複など
+    } catch (error) {
+      // D1 のラッパーと SQLite の元例外のどちらに制約名が出ても、資格情報の重複だけを拒否する。
+      const duplicate = /\bUNIQUE constraint failed: passkeys\.credential_id(?=$|: SQLITE_CONSTRAINT(?:_\w+)?\b)/i;
+      if (duplicate.test(error?.message) || duplicate.test(error?.cause?.message)) throw new Deny();
+      throw error;
     }
     return json({ accountId: row.account_id, token: await issueToken(ctx.kek, row.account_id, reg.credentialId, ctx.now) });
   },
@@ -732,23 +736,20 @@ const OPS = {
     const reg = await denyOnError(() => verifyRegistration(body.credential, ctx.rpId, ctx.origins));
     const row = await consumeChallenge(ctx.db, ctx.now, reg.challenge, "add-passkey", auth.accountId);
     if (row.user_handle !== auth.userHandle) throw new Deny();
-    let result;
-    try {
-      result = await ctx.db
-        .prepare(
-          `INSERT OR IGNORE INTO passkeys (credential_id, account_id, public_key, alg, sign_count, backup_eligible, backed_up, created_at, last_used_at)
-           SELECT ?, ?, ?, ?, ?, ?, ?, ?, 0
-           WHERE EXISTS (SELECT 1 FROM accounts WHERE account_id = ?)
-             AND EXISTS (SELECT 1 FROM passkeys WHERE credential_id = ? AND account_id = ?)
-             AND (SELECT COUNT(*) FROM passkeys WHERE account_id = ?) < ?`,
-        )
-        .bind(reg.credentialId, auth.accountId, reg.publicKey, reg.alg, reg.signCount, reg.be ? 1 : 0, reg.bs ? 1 : 0, ctx.now,
-          auth.accountId, auth.cid, auth.accountId, auth.accountId, MAX_PASSKEYS)
-        .run();
-    } catch {
-      throw new Deny();
-    }
-    if (Number(result?.meta?.changes) !== 1) throw new Deny();
+    const result = await ctx.db
+      .prepare(
+        `INSERT INTO passkeys (credential_id, account_id, public_key, alg, sign_count, backup_eligible, backed_up, created_at, last_used_at)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, 0
+         WHERE EXISTS (SELECT 1 FROM accounts WHERE account_id = ?)
+           AND EXISTS (SELECT 1 FROM passkeys WHERE credential_id = ? AND account_id = ?)
+           AND (SELECT COUNT(*) FROM passkeys WHERE account_id = ?) < ?
+         ON CONFLICT(credential_id) DO NOTHING`,
+      )
+      .bind(reg.credentialId, auth.accountId, reg.publicKey, reg.alg, reg.signCount, reg.be ? 1 : 0, reg.bs ? 1 : 0, ctx.now,
+        auth.accountId, auth.cid, auth.accountId, auth.accountId, MAX_PASSKEYS)
+      .run();
+    if (result?.meta?.changes === 0) throw new Deny();
+    if (result?.meta?.changes !== 1) throw new Unavailable();
     return json({ ok: true });
   },
 

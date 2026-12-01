@@ -122,13 +122,12 @@ class FakeD1Statement {
       }
       return { meta: { changes: 1 } };
     }
-    if (/^DELETE FROM rate_limits WHERE rl_key LIKE \? AND window_start <= \?$/i.test(this.sql)) {
+    if (/^DELETE FROM rate_limits WHERE rl_key >= \? AND rl_key < \? AND window_start <= \?$/i.test(this.sql)) {
       if (!this.db.rateLimitsTableExists) throw new Error("no such table: rate_limits");
-      const [pattern, cutoff] = this.args;
-      const prefix = String(pattern).replace(/%$/, "");
+      const [lower, upper, cutoff] = this.args;
       let changes = 0;
       for (const [key, row] of [...this.db.rateLimits]) {
-        if (!key.startsWith(prefix) || row.window_start > cutoff) continue;
+        if (!(key >= lower && key < upper) || row.window_start > cutoff) continue;
         this.db.rateLimits.delete(key);
         changes += 1;
       }
@@ -424,7 +423,7 @@ test("unsupported methods and oversized input are rejected before D1 access", as
   assert.equal(preflight.response.headers.get("access-control-allow-origin"), null);
   assert.equal(preflightDb.calls.length, 0);
 
-  for (const baseRev of [-1, 1.5, "not-a-revision"]) {
+  for (const baseRev of [-1, 1.5, 2 ** 53, true, false, [], [1], {}, "0", "not-a-revision"]) {
     const invalidRevisionDb = new FakeD1();
     const invalidRevision = await requestApi(invalidRevisionDb, {
       method: "PUT",

@@ -693,6 +693,61 @@ test("トークン: remove-passkey 後はそのパスキーのトークンが 40
   }
 });
 
+for (const op of ["register", "add-passkey"]) {
+  test(`${op} は資格情報の重複を403、登録時のDB障害を503にする`, async () => {
+    const db = createTestDatabase();
+    try {
+      const env = makeEnv(db);
+      const { auth, token } = await signUp(env);
+      const options = op === "register" ? {} : { token };
+      const register = async (key) => {
+        const challenge = await call(env, `${op}-options`, {}, options);
+        assert.equal(challenge.status, 200);
+        return call(env, op, { credential: await key.makeCredential(challenge.data) }, options);
+      };
+      assert.deepEqual(await register(auth), { status: 403, data: { error: "forbidden" } });
+      db.db.exec(`CREATE TRIGGER fail_write BEFORE INSERT ON passkeys
+        BEGIN SELECT RAISE(ABORT, 'storage failure'); END`);
+      assert.deepEqual(await register(await FakeAuthenticator.create()), {
+        status: 503, data: { error: "accounts unavailable" },
+      });
+      assert.equal(db.db.prepare("SELECT COUNT(*) AS n FROM accounts").get().n, 1);
+      assert.equal(db.db.prepare("SELECT COUNT(*) AS n FROM passkeys").get().n, 1);
+      assert.equal(db.db.prepare("SELECT COUNT(*) AS n FROM auth_challenges").get().n, 0);
+    } finally {
+      db.close();
+    }
+  });
+}
+
+test("D1 が包んだ一意制約違反は、重複した列によって403と503を区別する", async () => {
+  const db = createTestDatabase();
+  try {
+    const env = makeEnv(db);
+    const { auth, accountId } = await signUp(env);
+    const batch = db.batch.bind(db);
+    db.batch = async (statements) => {
+      try {
+        return await batch(statements);
+      } catch (error) {
+        throw new Error("D1_ERROR", { cause: new Error(`${error.message}: SQLITE_CONSTRAINT`) });
+      }
+    };
+    const options = await call(env, "register-options");
+    const duplicate = await call(env, "register", { credential: await auth.makeCredential(options.data) });
+    assert.deepEqual(duplicate, { status: 403, data: { error: "forbidden" } });
+
+    const other = await call(env, "register-options");
+    db.db.prepare("UPDATE auth_challenges SET account_id = ? WHERE challenge = ?").run(accountId, other.data.challenge);
+    const key = await FakeAuthenticator.create();
+    const collision = await call(env, "register", { credential: await key.makeCredential(other.data) });
+    assert.deepEqual(collision, { status: 503, data: { error: "accounts unavailable" } });
+    assert.equal(db.db.prepare("SELECT COUNT(*) AS n FROM passkeys").get().n, 1);
+  } finally {
+    db.close();
+  }
+});
+
 test("パスキー追加の書き込み直前に認証元のキーが消えたら登録を拒否する", async () => {
   const db = createTestDatabase();
   try {
@@ -708,7 +763,7 @@ test("パスキー追加の書き込み直前に認証元のキーが消えた�
 
     const prepare = db.prepare.bind(db);
     db.prepare = (sql) => {
-      if (/INSERT OR IGNORE INTO passkeys/i.test(sql)) {
+      if (/INSERT INTO passkeys/i.test(sql)) {
         db.db.prepare("DELETE FROM passkeys WHERE credential_id = ?").run(a.auth.id);
       }
       return prepare(sql);

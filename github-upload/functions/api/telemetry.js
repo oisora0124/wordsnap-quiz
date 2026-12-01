@@ -276,7 +276,8 @@ async function consumeTelemetryRateLimit(db, request) {
     if (expired) {
       try {
         await db
-          .prepare("DELETE FROM rate_limits WHERE rl_key LIKE 'telemetry:%' AND window_start <= ?")
+          // LIKE は主キー索引を使えず全表を読むので、接頭辞の範囲（':' の次は ';'）で絞る。
+      .prepare("DELETE FROM rate_limits WHERE rl_key >= 'telemetry:' AND rl_key < 'telemetry;' AND window_start <= ?")
           .bind(expiryCutoff)
           .run();
       } catch {

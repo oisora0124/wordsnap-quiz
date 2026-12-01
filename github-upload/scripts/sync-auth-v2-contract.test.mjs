@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { timingSafeEqual as nodeTimingSafeEqual } from "node:crypto";
 import test from "node:test";
+import { gzipSync } from "node:zlib";
 
 import { onRequest } from "../functions/api/wordsnap-state.js";
 
@@ -152,18 +153,17 @@ class FakeD1Statement {
     }
     // 期限切れ行の掃除。実装が「その操作の接頭辞の、窓が明けた行だけ」を消すことを
     // 実際に再現して検査する（未対応SQLとして例外にすると、実装側のcatchが飲み込んでしまう）。
-    if (/^DELETE FROM rate_limits WHERE rl_key LIKE \? AND window_start <= \?$/i.test(this.sql)) {
+    if (/^DELETE FROM rate_limits WHERE rl_key >= \? AND rl_key < \? AND window_start <= \?$/i.test(this.sql)) {
       if (!this.db.rateLimitsTableExists) throw new Error("no such table: rate_limits");
-      const [pattern, cutoff] = this.args;
-      const prefix = String(pattern).replace(/%$/, "");
+      const [lower, upper, cutoff] = this.args;
       let changes = 0;
       for (const [key, row] of [...this.db.rateLimits]) {
-        if (!key.startsWith(prefix)) continue;
+        if (!(key >= lower && key < upper)) continue;
         if (row.window_start > cutoff) continue;
         this.db.rateLimits.delete(key);
         changes += 1;
       }
-      this.db.rateLimitCleanups.push({ prefix, cutoff });
+      this.db.rateLimitCleanups.push({ prefix: lower, cutoff });
       return { success: true, meta: { changes } };
     }
     if (/^INSERT INTO states \(key, state, rev, updatedAt\) VALUES \(\?, \?, 1, \?\)$/i.test(this.sql)) {
@@ -491,6 +491,11 @@ test("V2 createからCAS・force・履歴・復元までroomId応答を維持す
       updatedAt: FIXED_NOW,
     });
 
+    const firstRevision = await requestV2(db, { query: { revision: 1 } });
+    assert.equal(firstRevision.response.status, 200);
+    assert.deepEqual(firstRevision.data.state, initial);
+    assert.equal(db.revisions.get(room.state_key).get(1).state, db.rows.get(room.state_key).state);
+
     const casState = sampleState("v2-cas");
     const cas = await requestV2(db, {
       method: "PUT",
@@ -529,7 +534,7 @@ test("V2 createからCAS・force・履歴・復元までroomId応答を維持す
     const history = await requestV2(db, { query: { history: 1 } });
     assert.equal(history.response.status, 200);
     assert.equal(history.data.syncId, ROOM_ID);
-    assert.deepEqual(history.data.revisions.map((entry) => entry.rev), [2, 3]);
+    assert.deepEqual(history.data.revisions.map((entry) => entry.rev), [1, 2, 3]);
 
     const archived = await requestV2(db, { query: { revision: 2 } });
     assert.equal(archived.response.status, 200);
@@ -550,6 +555,48 @@ test("V2 createからCAS・force・履歴・復元までroomId応答を維持す
   } finally {
     Date.now = originalNow;
   }
+});
+
+test("V2作成では不正な型の baseRev を拒否し、null は省略と同じ扱いにする", async () => {
+  const db = new FakeD1();
+  const create = (baseRev) => requestV2(db, {
+    method: "PUT", query: { create: 1 }, body: { baseRev, state: sampleState("initial") },
+  });
+  for (const invalid of [true, [], {}, "0", 2 ** 53]) {
+    const result = await create(invalid);
+    assert.equal(result.response.status, 400);
+    assert.deepEqual(result.data, { error: "invalid baseRev" });
+  }
+  assert.equal(db.rows.size, 0);
+  assert.equal((await create(null)).response.status, 200);
+});
+
+test("V2の作成・更新は保存するJSONがUTF-8で24MBを超えた場合だけ413を返す", async () => {
+  // 1e20 は保存時に21桁になる。受信時の解凍上限を通して、保存時の境界だけを検証する。
+  const start = '{"words":[],"decks":[],"n":1e20,"text":"';
+  const end = '"}';
+  const padding = 24_000_000 - Buffer.byteLength(start + end) - (21 - 4);
+  const text = "あ".repeat(Math.floor(padding / 3)) + "a".repeat(padding % 3);
+  const body = (extra) => ({
+    baseRev: 1,
+    format: "gzip-base64",
+    stateGz: gzipSync(start + text + extra + end).toString("base64"),
+  });
+  const tooLarge = body("x");
+  const db = new FakeD1();
+  const create = (body) => requestV2(db, { method: "PUT", query: { create: 1 }, body });
+  const rejected = await create(tooLarge);
+  assert.equal(rejected.response.status, 413);
+  assert.deepEqual(rejected.data, { error: "state too large" });
+  assert.equal(db.rows.size, 0);
+
+  const atLimit = body("");
+  assert.equal((await create(atLimit)).response.status, 200);
+  const update = (body) => requestV2(db, { method: "PUT", body });
+  const rejectedUpdate = await update(tooLarge);
+  assert.equal(rejectedUpdate.response.status, 413);
+  assert.deepEqual(rejectedUpdate.data, { error: "state too large" });
+  assert.equal((await update(atLimit)).data.stateRev, 2);
 });
 
 test("V2認可は誤secret・未存在room・形式不正を同じ403にする", async () => {

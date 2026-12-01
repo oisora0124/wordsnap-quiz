@@ -173,6 +173,52 @@ test("feedback: 実DBへ保存でき、列の制約を満たす", async () => {
   }
 });
 
+test("レート制限の掃除は自分の枠の期限切れだけを消し、主キー索引で絞る", async () => {
+  const db = createTestDatabase();
+  try {
+    // 接頭辞の前後に並ぶキー（fb-save9 / fb-save; / fb-savf:）を置き、範囲の端を確かめる。
+    const rows = [
+      ["fb-save:old", 0], ["fb-save:fresh", Date.now()], ["fb-mail:old", 0],
+      ["fb-save9:old", 0], ["fb-save;old", 0], ["fb-savf:old", 0],
+    ];
+    const insert = db.db.prepare("INSERT INTO rate_limits VALUES (?, ?, 1)");
+    for (const [key, start] of rows) insert.run(key, start);
+    const response = await feedbackRequest({
+      request: post(`${ORIGIN}/api/feedback`, { message: "保存" }),
+      env: { DB: db },
+    });
+    assert.equal(response.status, 200);
+    const find = db.db.prepare("SELECT 1 FROM rate_limits WHERE rl_key = ?");
+    assert.deepEqual(
+      rows.filter(([key]) => find.get(key)).map(([key]) => key),
+      ["fb-save:fresh", "fb-mail:old", "fb-save9:old", "fb-save;old", "fb-savf:old"],
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test("レート制限の掃除 SQL は 5 か所とも全表走査にならない", async () => {
+  const db = createTestDatabase();
+  try {
+    const { readFileSync } = await import("node:fs");
+    const found = [];
+    for (const file of ["wordsnap-state.js", "account.js", "feedback.js", "telemetry.js"]) {
+      const source = readFileSync(new URL(`../functions/api/${file}`, import.meta.url), "utf8");
+      for (const match of source.matchAll(/"(DELETE FROM rate_limits WHERE [^"]+)"/g)) found.push(match[1]);
+    }
+    assert.equal(found.length, 5, "掃除の DELETE の数が変わった。新しい文も索引で絞れるか確かめる");
+    for (const sql of found) {
+      const args = Array.from(sql.matchAll(/\?/g), () => "x");
+      const plan = db.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args).map((row) => row.detail).join(" / ");
+      assert.match(plan, /SEARCH rate_limits USING INDEX/, `${sql} → ${plan}`);
+      assert.doesNotMatch(plan, /SCAN/, `${sql} → ${plan}`);
+    }
+  } finally {
+    db.close();
+  }
+});
+
 // ---- 同期（states / state_revisions） ----
 
 test("同期: PUT が実DBへ書き、GET で同じ状態が返る", async () => {

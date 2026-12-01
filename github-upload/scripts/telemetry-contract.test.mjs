@@ -65,7 +65,7 @@ class FakeD1 {
         }
         // 期限切れ行の掃除。実装が「自分の接頭辞の、窓が明けた行だけ」を消すことを
         // ここで実際に再現して検査する（未対応SQLとして握り潰すと検証にならない）。
-        if (/^DELETE FROM rate_limits WHERE rl_key LIKE 'telemetry:%' AND window_start <= \?$/i.test(this.sql)) {
+        if (/^DELETE FROM rate_limits WHERE rl_key >= 'telemetry:' AND rl_key < 'telemetry;' AND window_start <= \?$/i.test(this.sql)) {
           if (!self.rateLimitsTableExists) throw new Error("no such table: rate_limits");
           const [cutoff] = this.args;
           let changes = 0;
