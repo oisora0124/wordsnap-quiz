@@ -175,9 +175,9 @@ async function gunzipBase64ToText(base64) {
   return new TextDecoder().decode(merged);
 }
 
-// JSON文字列 → gzip → base64（D1保存用）
-async function gzipTextToBase64(text) {
-  const stream = new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"));
+// サイズ確認に使ったUTF-8バイト列をそのまま圧縮し、D1保存用のbase64にする。
+async function gzipBytesToBase64(stateBytes) {
+  const stream = new Blob([stateBytes]).stream().pipeThrough(new CompressionStream("gzip"));
   const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
   let binary = "";
   const CHUNK = 0x8000; // String.fromCharcodeの引数上限対策で分割
@@ -392,8 +392,9 @@ async function consumeV2RateLimit(db, request, operation) {
     if (expired) {
       try {
         await db
-          .prepare("DELETE FROM rate_limits WHERE rl_key LIKE ? AND window_start <= ?")
-          .bind(`${operation}:%`, expiryCutoff)
+          // LIKE は主キー索引を使えず全表を読むので、接頭辞の範囲（':' の次は ';'）で絞る。
+          .prepare("DELETE FROM rate_limits WHERE rl_key >= ? AND rl_key < ? AND window_start <= ?")
+          .bind(`${operation}:`, `${operation};`, expiryCutoff)
           .run();
       } catch {
         // 掃除の失敗は握り潰す（次に窓が明けた誰かが再試行する）。
@@ -546,11 +547,8 @@ async function parseCreateState(request) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return { response: json({ error: "invalid body" }, 400) };
   }
-  if (body.baseRev !== undefined && body.baseRev !== null) {
-    const baseRev = Number(body.baseRev);
-    if (!Number.isInteger(baseRev) || baseRev < 0) {
-      return { response: json({ error: "invalid baseRev" }, 400) };
-    }
+  if (body.baseRev != null && (!Number.isSafeInteger(body.baseRev) || body.baseRev < 0)) {
+    return { response: json({ error: "invalid baseRev" }, 400) };
   }
 
   let state;
@@ -574,11 +572,16 @@ async function parseCreateState(request) {
     return { response: json({ error: "state too large" }, 413) };
   }
 
+  // UTF-8 のバイト数は文字数以上になる。文字数で超えていれば、変換用のバッファを確保する前に断る。
   const stateJson = JSON.stringify(state);
   if (stateJson.length > MAX_INFLATED_JSON) {
     return { response: json({ error: "state too large" }, 413) };
   }
-  const storedBase64 = await gzipTextToBase64(stateJson);
+  const stateBytes = new TextEncoder().encode(stateJson);
+  if (stateBytes.byteLength > MAX_INFLATED_JSON) {
+    return { response: json({ error: "state too large" }, 413) };
+  }
+  const storedBase64 = await gzipBytesToBase64(stateBytes);
   if (storedBase64.length > MAX_STORED_BASE64) {
     return { response: json({ error: "state too large" }, 413) };
   }
@@ -617,6 +620,7 @@ async function createV2Room(request, env, roomId, roomSecret, keyRing) {
           )
           .bind(roomId, stateKey, authHash, currentKey.kid, now),
       ]);
+      await archiveRevision(env.DB, stateKey, 1, parsed.storedJson, "update");
       return json({ ok: true, syncId: roomId, stateRev: 1, updatedAt: now });
     } catch {
       const racedRoom = await selectRoomById(env.DB, roomId);
@@ -913,11 +917,8 @@ export async function onRequest(context) {
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       return json({ error: "invalid body" }, 400);
     }
-    if (body.baseRev !== undefined && body.baseRev !== null) {
-      const baseRev = Number(body.baseRev);
-      if (!Number.isInteger(baseRev) || baseRev < 0) {
-        return json({ error: "invalid baseRev" }, 400);
-      }
+    if (body.baseRev != null && (!Number.isSafeInteger(body.baseRev) || body.baseRev < 0)) {
+      return json({ error: "invalid baseRev" }, 400);
     }
 
     // --- state の取り出し：圧縮形式（新クライアント）とプレーン（旧クライアント）の両対応 ---
@@ -983,15 +984,18 @@ export async function onRequest(context) {
     }
 
     // --- D1へは常に圧縮形式で保存する（プレーン受信でもここで圧縮する） ---
+    // UTF-8 のバイト数は文字数以上になる。文字数で超えていれば、変換用のバッファを確保する前に断る。
     const stateJson = JSON.stringify(state);
     if (stateJson.length > MAX_INFLATED_JSON) return json({ error: "state too large" }, 413);
-    const storedBase64 = await gzipTextToBase64(stateJson);
+    const stateBytes = new TextEncoder().encode(stateJson);
+    if (stateBytes.byteLength > MAX_INFLATED_JSON) return json({ error: "state too large" }, 413);
+    const storedBase64 = await gzipBytesToBase64(stateBytes);
     if (storedBase64.length > MAX_STORED_BASE64) return json({ error: "state too large" }, 413);
     const storedJson = JSON.stringify({ __gz: storedBase64 });
 
     const now = Date.now();
     const hasBase = body.baseRev !== undefined && body.baseRev !== null;
-    const baseRev = hasBase ? Number(body.baseRev) : null;
+    const baseRev = body.baseRev;
 
     // 書き込みの実 rev/updatedAt は RETURNING で「その書き込み文が生成した値」を原子的に受け取る。
     // 別クエリで読み直すと、書き込みと読み直しの間に別クライアントのPUTが割り込み、

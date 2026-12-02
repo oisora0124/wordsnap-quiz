@@ -361,7 +361,8 @@ async function mailRateLimited(env, request) {
   // 期限切れを掃除して滞留させない（送信自体が上限付きなので回数は高々60回/時）。
   try {
     await db
-      .prepare("DELETE FROM rate_limits WHERE rl_key LIKE 'fb-mail:%' AND window_start <= ?")
+      // LIKE は主キー索引を使えず全表を読むので、接頭辞の範囲（':' の次は ';'）で絞る。
+      .prepare("DELETE FROM rate_limits WHERE rl_key >= 'fb-mail:' AND rl_key < 'fb-mail;' AND window_start <= ?")
       .bind(now - MAIL_RATE_LIMITS[0].windowMs)
       .run();
   } catch {
@@ -439,7 +440,8 @@ async function saveRateLimited(env, request) {
   // 窓が明けた行はもう上限判定に使われない。キーはIP単位なので放置すると増え続ける。
   try {
     await db
-      .prepare("DELETE FROM rate_limits WHERE rl_key LIKE 'fb-save:%' AND window_start <= ?")
+      // LIKE は主キー索引を使えず全表を読むので、接頭辞の範囲（':' の次は ';'）で絞る。
+      .prepare("DELETE FROM rate_limits WHERE rl_key >= 'fb-save:' AND rl_key < 'fb-save;' AND window_start <= ?")
       .bind(now - SAVE_RATE_LIMITS[0].windowMs)
       .run();
   } catch {
@@ -589,7 +591,7 @@ export async function onRequest(context) {
     return json({ error: "message required" }, 400);
   }
   const message = redactSecrets(cleanedMessage);
-  const rawCategory = String(payload.category || "").trim();
+  const rawCategory = typeof payload.category === "string" ? payload.category.trim() : "other";
   const category = CATEGORIES.has(rawCategory) ? rawCategory : "other";
   const contact = redactSecrets(cleanText(payload.contact, MAX_CONTACT).trim());
   const appVersion = redactSecrets(cleanText(payload.appVersion, MAX_APP_VERSION).trim());

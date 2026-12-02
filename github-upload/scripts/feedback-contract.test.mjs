@@ -56,7 +56,7 @@ class FakeD1 {
           }
           return { meta: { changes: 1 } };
         }
-        if (/^DELETE FROM rate_limits WHERE rl_key LIKE '(fb-save|fb-mail):%' AND window_start <= \?$/i.test(this.sql)) {
+        if (/^DELETE FROM rate_limits WHERE rl_key >= '(fb-save|fb-mail):' AND rl_key < '\1;' AND window_start <= \?$/i.test(this.sql)) {
           if (!self.rateLimitsTableExists) throw new Error("no such table: rate_limits");
           const prefix = this.sql.includes("fb-save") ? "fb-save:" : "fb-mail:";
           const [cutoff] = this.args;
@@ -166,6 +166,15 @@ test("unknown category falls back to 'other'", async () => {
   const db = new FakeD1();
   await post(db, { category: "spam-injection", message: "hi" });
   assert.equal(db.inserted[0].category, "other");
+});
+
+test("category は文字列だけを trim し、それ以外は other で保存する", async () => {
+  const db = new FakeD1();
+  for (const [category, expected] of [[{ toString: null }, "other"], [["bug"], "other"], [null, "other"], [" bug ", "bug"]]) {
+    const { response } = await post(db, { category, message: "投稿" });
+    assert.equal(response.status, 200);
+    assert.equal(db.inserted.at(-1).category, expected);
+  }
 });
 
 test("message is capped at 2000 chars", async () => {
