@@ -23,7 +23,7 @@ node tools/route.mjs decide '{"task_type":"impl","goal":"...","risk":"medium","t
 # 2. 委任・実装する（憲法ファイル＋差分だけを渡す。リポジトリ全体を渡さない）
 
 # 3. 実績を記録する（後で経路を見直すため）
-node tools/route.mjs record <task_id> '{"chosen_model":"gpt-6-luna","pass_fail":"pass","retries":0}'
+node tools/route.mjs record <task_id> '{"chosen_model":"gpt-6.2-sol","pass_fail":"pass","retries":0}'
 
 # 4. たまったら集計して経路を寄せる
 node tools/route.mjs stats
@@ -31,18 +31,17 @@ node tools/route.mjs stats
 
 ## 原則
 
-- 通常は **E → B/A** の順に必要性を判定する。低リスク変更が自動検査に合格したら、
-  追加モデルによる儀式的レビューはしない。
-- 高位モデル（Sol）は**ルーター兼審査者**として使い、毎タスクの実装には流さない（通常の実装は Luna）。例外は A の直接処理と C の案出し。既定のルーターは gpt-6-sol（予備 gpt-6.1-sol）、審査は gpt-6.1-sol（予備 gpt-6-sol）。gpt-5.6-sol は使わない。
-- ユーザーが特定モデルの不使用を指定したら（`avoid_models`）必ず優先する。
+- 低〜中リスクで自動検査できる機械的な処理は E を選ぶ。`risk` を省略した場合は `high` として扱う。低リスク変更が自動検査に合格したら、追加モデルによるレビューは省く。
+- 通常の実装と第1案は Sol が担当する。A の直接処理、C の比較審査、D の作成は Astra が担当する。Luna の既定の担当は B の量産と C の第2案に限る。作成者とレビュアーは別モデルにする。
+- `avoid_models` の指定を優先する。優先候補が尽きて別のモデルを割り当てた場合は、理由と代替モデルを警告に出す。
 - 実績が同じ `task_type` で 30 件以上たまったら、一発合格率が高くトークンの小さい経路へ寄せる。
 
 ## モード早見
 
 | モード | 使いどころ | 既定ルート（Codex主軸・Claude最小） |
 |---|---|---|
-| A | 前例のない設計・未確定仕様を直接処理 | Sol 直処理 ＋ 別モデルレビュー |
-| B | 低〜中リスクの委任・量産 | Luna（gpt-6-luna） |
-| C | 独立案の比較価値が高い | Luna＋Sol（gpt-6-sol）で並列に案出し、Sol 6.1（gpt-6.1-sol）が比較レビュー |
-| D | 高リスクだが仕様は明確 | 作成者 Luna → レビュアー Sol 6.1（gpt-6.1-sol） |
+| A | 前例のない設計・未確定仕様を直接処理 | 直接処理は Astra（gpt-6.2-astra）、レビューは Sol（gpt-6.2-sol） |
+| B | 低〜中リスクの委任・量産 | 通常は Sol。`bulk: true` の場合は Luna（gpt-6-luna、予備は gpt-5.6-luna） |
+| C | 独立案の比較価値が高い | 第1案は Sol、第2案は Luna、比較審査は Astra |
+| D | 高リスクだが仕様は明確 | 作成は Astra、差分レビューは Sol |
 | E | 型・ルール・テスト・SQLで機械処理 | モデル不使用 |
