@@ -259,7 +259,7 @@ function buildGradeQuizSandbox() {
     "function trackUsage() {}",
     "function updateStreakOnAnswer() {}",
     "function bumpTodayAnswerCount() {}",
-    "function recordRecoveryProbeAnswer() {}",
+    "function recordRecoveryAnswer() {}",
     "function highlightChoices() {}",
     "function highlightTermInSentence() { return '完成文'; }",
     "function renderDailyGoalChip() {}",

@@ -16,7 +16,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(join(here, "..", "publish", "index.html"), "utf8");
 
 function extractFunction(name) {
-  const start = html.indexOf(`function ${name}(`);
+  const start = Math.max(html.indexOf(`function ${name}(`), html.indexOf(`function* ${name}(`));
   if (start < 0) throw new Error(`function ${name} not found`);
   const paramOpen = html.indexOf("(", start);
   let paren = 0;
@@ -90,11 +90,16 @@ function resumeSandbox() {
     extractFunction("persistReviewProgress"),
     extractFunction("readSavedReviewProgress"),
     extractFunction("resumeSavedReview"),
+    "const RECOVERY_KEY = 'plan'; const RECOVERY_DEFAULT_DAILY_CAP = 40;",
+    extractFunction("localDateString"),
+    extractFunction("loadRecoveryState"),
+    extractFunction("saveRecoveryState"),
+    extractFunction("recordRecoveryAnswer"),
     "globalThis.__r = {" +
       " setWords: (w) => { appState.words = w; }," +
       " getSession: () => reviewSession," +
       " dropSession: () => { reviewSession = null; }," +
-      " startReview, resumeSavedReview," +
+      " startReview, resumeSavedReview, loadRecoveryState, saveRecoveryState, recordRecoveryAnswer," +
       " savedRaw: () => JSON.parse(__store[QUIZ_RESUME_KEY] || 'null')," +
       " primeRawStorage: (obj) => { __store[QUIZ_RESUME_KEY] = JSON.stringify(obj); } };",
   ];
@@ -120,7 +125,7 @@ test("再開: 復帰の抜き取り（recoverySessionId）が保存され、再�
   assert.equal(
     restored.recoverySessionId,
     "rp-abc123",
-    "再開後の回答が recordRecoveryProbeAnswer で抜き取りに数えられなくなる",
+    "再開後の回答が recordRecoveryAnswer で抜き取りに数えられなくなる",
   );
 });
 
@@ -132,6 +137,27 @@ test("再開: やさしい順（easyOrder）が保存され、再開後も進捗
   r.dropSession();
   r.resumeSavedReview();
   assert.equal(r.getSession().easyOrder, true);
+});
+
+test("再開: 旧版で中断した復帰プランは更新後に答えた語から当日分に数える", () => {
+  const r = resumeSandbox();
+  r.setWords([W("a", "alter", "変える"), W("b", "gather", "集める")]);
+  r.saveRecoveryState({ startedAt: 1, sessionId: "rp1", probeDone: true, dailyCap: 23, retention: new Map() });
+  r.primeRawStorage({ label: "復帰プラン", allIds: ["a", "b"], queue: ["b"], recoverySessionId: "", savedAt: 2 });
+  r.resumeSavedReview();
+  r.recordRecoveryAnswer("b", true);
+  r.dropSession();
+  r.resumeSavedReview();
+  r.recordRecoveryAnswer("b", true);
+  assert.deepEqual(Array.from(r.loadRecoveryState().todayAnsweredIds), ["b"]);
+  assert.equal(r.loadRecoveryState().dailyCap, 23);
+
+  // 結果画面から任意で「もう一度解く」と、ラベルは同じでも通常の復習になる。
+  r.startReview(["a"], { label: "復帰プラン" });
+  r.dropSession();
+  r.resumeSavedReview();
+  r.recordRecoveryAnswer("a", true);
+  assert.deepEqual(Array.from(r.loadRecoveryState().todayAnsweredIds), ["b"]);
 });
 
 test("再開: 通常のセッションは印が空文字で、旧いスナップショット（項目なし）も空文字に戻る", () => {
@@ -230,47 +256,174 @@ test("配線: buildReviewQuiz と buildQuiz は補充つきの選び方を通す
   assert.doesNotMatch(review, /allIds\.includes\(word\.id\)/);
 });
 
-test("実配線: 同じ訳だけの復習セッションでも、他の語があれば復習が終了せず4択になる", () => {
-  const pieces = [
-    "let quizEmptyReason = '';",
-    "let contextFallbackNote = '';",
-    "const elements = { quizFeedback: { textContent: '' } };",
-    `const appState = { words: ${JSON.stringify([answer, ...sameMeaning, ...wide])} };`,
-    `const reviewSession = ${JSON.stringify({
-      allIds: [answer.id, ...sameMeaning.map((w) => w.id)],
-      queue: [answer.id],
-      context: false,
-      mixFormat: false,
-      reverse: false,
-    })};`,
-    "const mixedFormatUsesContext = () => false;",
-    "const contextItemFor = () => null;",
-    "const contextAttempted = () => true;",
-    "const ensureContextItem = () => Promise.resolve(null);",
-    "const prefetchNextContextItem = () => {};",
-    "const buildContextChoices = () => [];",
-    "const shuffle = (items) => items.slice();",
-    "const choiceCountNote = () => '';",
-    "const isMasteryVerificationDue = () => false;",
-    extractFunction("normalizeMeaning"),
-    extractFunction("meaningsTooClose"),
-    extractFunction("spellingDistance"),
-    extractFunction("normalizeTerm"),
-    extractFunction("pickDistractors"),
-    "const loadConfusionStore = () => ({}); const confusionPartnersFor = () => []; const confusedIdsWithinScope = () => []; const confusionStoreKey = () => null;", // 取り違えの記録は空（従来どおり）
-    extractFunction("pickDistractorsWithFallback"),
-    extractFunction("buildReviewQuiz"),
-    extractFunction("quizSrsSnapshot"),
-    extractFunction("effectiveSrsDueAtStart"),
-    "globalThis.__quiz = buildReviewQuiz();",
-    "globalThis.__reason = quizEmptyReason;",
+function quizSandbox(words, ids = words.map((word) => word.id)) {
+  const store = new Map();
+  const sandbox = {
+    appState: { words, quizCounter: 0 },
+    elements: { quizFeedback: {}, quizScope: {}, quizProgress: {}, quizWord: {}, choices: {} },
+    localStorage: {
+      getItem: (key) => store.get(key),
+      setItem: (key, value) => store.set(key, value),
+      removeItem: (key) => store.delete(key),
+    },
+    QUIZ_RESUME_KEY: QUIZ_RESUME_KEY_LITERAL,
+    QUIZ_NO_DISTRACTORS: html.match(/const QUIZ_NO_DISTRACTORS =\s*"([^"]+)"/)[1],
+    localDateString: () => "2026-01-01",
+    RECOVERY_KEY: "probe",
+    RECOVERY_DEFAULT_DAILY_CAP: 20,
+    currentQuiz: null,
+    reviewSession: { allIds: ids.slice(), queue: ids.slice(), total: ids.length, label: "復習", missedIds: [] },
+    reviewResult: null,
+    flashcardSession: null,
+    quizStarted: false,
+    contextFallbackNote: "",
+    quizEmptyReason: "",
+    normalQuizQuestionNumber: 0,
+    quizSelectedDeckWords: () => words,
+    reviewPriority: () => 0,
+    mixedFormatUsesContext: () => false,
+    resolveQuizReverse: () => false,
+    shuffle: (items) => items.slice(),
+    loadConfusionStore: () => ({}),
+    confusionPartnersFor: () => [],
+    confusedIdsWithinScope: () => [],
+    confusionStoreKey: () => null,
+    renderQuizPromptWord() {}, renderChoices() {}, autoSpeakCurrentQuiz() {},
+    renderQuizEmpty() {}, renderQuizScope() {}, clearAutoNextTimer() {}, renderQuiz() {}, setStatus() {},
+    RECOVERY_MIN_PROBE_ANSWERS: 10,
+    estimateStratumRetention: () => new Map(),
+  };
+  const functions = [
+    "normalizeMeaning", "meaningsTooClose", "spellingDistance", "normalizeTerm",
+    "pickDistractors", "pickDistractorsWithFallback", "choiceCountNote", "isMasteryVerificationDue",
+    "quizSrsSnapshot", "buildReviewQuiz", "buildQuiz", "availableQuizWords", "quizCandidateOrder",
+    "eligibleReviewWords", "eligibleSrsWords", "dropWordFromReviewSession", "persistReviewProgress",
+    "readSavedReviewProgress", "clearSavedReviewProgress", "renderReviewQuiz", "reviewScopeText",
+    "reconcileReviewSessionWords", "renderQuizProgress", "buildReviewResult", "buildReviewSummaryMessage",
+    "normalizeQuizContextAmount", "startReview", "endReview", "dropUnansweredRecoveryWord", "finishRecoveryProbe", "loadRecoveryState", "saveRecoveryState",
   ];
-  const sandbox = {};
-  new Script(pieces.join("\n\n"), { filename: "quiz-session-review-wiring.js" }).runInNewContext(sandbox);
-  assert.ok(sandbox.__quiz, "復習が「単語が足りません」で終了してはいけない");
-  assert.equal(sandbox.__reason, "");
-  assert.equal(sandbox.__quiz.choices.length, 4);
-  assert.equal(sandbox.__quiz.answer.id, "ans");
+  new Script(functions.map(extractFunction).join("\n")).runInNewContext(sandbox);
+  return sandbox;
+}
+
+test("実配線: 同じ訳だけの復習セッションでも、他の語があれば復習が終了せず4択になる", () => {
+  const s = quizSandbox([answer, ...sameMeaning, ...wide], [answer.id, ...sameMeaning.map((w) => w.id)]);
+  const quiz = s.buildReviewQuiz();
+  assert.equal(quiz.answer.id, "ans");
+  assert.equal(quiz.choices.length, 4);
+  assert.equal(s.quizEmptyReason, "");
+});
+
+function overlappingWords() {
+  return [
+    W("change", "change", "変える"),
+    W("convert", "convert", "形式を変える"),
+    W("reschedule", "reschedule", "予定を変える"),
+  ];
+}
+
+test("おまかせは出題不能語を飛ばし、出題できる2語を続けて出す", () => {
+  const words = overlappingWords();
+  const s = quizSandbox(words);
+  words[0].learning.nextReviewAt = 1; // 最優先の語だけでは問題を作れない
+  const before = JSON.stringify(s.appState);
+  for (const id of ["convert", "reschedule"]) {
+    s.currentQuiz = s.buildQuiz();
+    assert.equal(s.currentQuiz?.answer.id, id);
+    assert.deepEqual(Array.from(s.currentQuiz.choices, (word) => word.id).sort(), ["convert", "reschedule"]);
+  }
+  assert.equal(s.normalQuizQuestionNumber, 2);
+  assert.equal(s.quizEmptyReason, "");
+  assert.equal(JSON.stringify(s.appState), before);
+});
+
+test("おまかせは同じ優先度で直前の語だけを出題できる場合も続ける", () => {
+  const words = overlappingWords();
+  words[2].learning = { status: "mastered", nextReviewAt: Date.now() + 86400000 };
+  const s = quizSandbox(words);
+  s.currentQuiz = { answer: words[1] };
+  assert.equal(s.buildQuiz()?.answer.id, "convert");
+});
+
+test("復習は出題不能語を進捗・再開用データ・抜き取り対象から外す", () => {
+  const words = overlappingWords();
+  const s = quizSandbox(words);
+  const before = JSON.stringify(s.appState);
+  s.reviewSession.recoverySessionId = "今回";
+  s.saveRecoveryState({ sessionId: "今回", probeIds: words.map((w) => w.id),
+    probeAnswers: {}, probeStrata: { change: "A", convert: "A", reschedule: "A" }, retention: new Map() });
+  s.renderReviewQuiz();
+  assert.equal(s.currentQuiz?.answer.id, "convert");
+  assert.deepEqual(Array.from(s.currentQuiz.choices, (w) => w.id).sort(), ["convert", "reschedule"]);
+  assert.equal(s.elements.quizScope.textContent, "復習 残り 2/2");
+  assert.equal(s.elements.quizProgress.textContent, "0 / 2問");
+  const saved = s.readSavedReviewProgress();
+  assert.deepEqual(Array.from(saved.queue), ["convert", "reschedule"]);
+  assert.deepEqual(Array.from(saved.allIds), ["convert", "reschedule"]);
+  assert.equal(saved.total, 2);
+  assert.deepEqual(Array.from(s.loadRecoveryState().probeIds), ["convert", "reschedule"]);
+  s.reviewSession.queue.shift(); // convert に正解した後の状態
+  s.currentQuiz = null;
+  s.renderReviewQuiz();
+  assert.equal(s.currentQuiz?.answer.id, "reschedule");
+  assert.equal(s.quizEmptyReason, "");
+  assert.equal(JSON.stringify(s.appState), before);
+});
+
+test("復習の最後に出題不能語しか残らなければ、解いた語だけで結果を表示する", () => {
+  const s = quizSandbox(overlappingWords(), ["convert", "change"]);
+  s.reviewSession.queue = ["change"];
+  s.renderReviewQuiz();
+  assert.equal(s.reviewResult?.total, 1);
+  assert.deepEqual(Array.from(s.reviewResult.allIds), ["convert"]);
+  assert.equal(s.reviewSession, null);
+  assert.equal(s.readSavedReviewProgress(), null);
+});
+
+test("誤答後の再出題ができなくなっても、実際の誤答を結果と抜き取りの記録に残す", () => {
+  const s = quizSandbox(overlappingWords(), ["convert", "change"]);
+  s.reviewSession.recoverySessionId = "今回";
+  s.reviewSession.queue = ["change"];
+  s.reviewSession.missedIds = ["change"];
+  s.saveRecoveryState({ sessionId: "今回", probeIds: ["convert", "change"],
+    probeAnswers: { convert: true, change: false }, probeStrata: { convert: "A", change: "A" }, retention: new Map() });
+  let message = "";
+  s.setStatus = (text) => { message = text; };
+  s.renderReviewQuiz();
+  assert.equal(s.reviewResult?.total, 2);
+  assert.equal(s.reviewResult.missedCount, 1);
+  assert.equal(s.reviewResult.missedWords[0].term, "change");
+  assert.equal(s.loadRecoveryState().probeAnswers.change, false);
+});
+
+test("復習を開始した時点で全候補が出題不能なら、初期画面で案内を上書きしない", () => {
+  const s = quizSandbox(overlappingWords().slice(0, 2));
+  const screens = [];
+  s.setActiveStep = () => s.renderQuiz(); // クイズタブを選ぶと、その場で描画される
+  s.renderQuiz = () => {
+    if (s.reviewSession) s.renderReviewQuiz();
+    else screens.push("開始画面");
+  };
+  s.renderQuizEmpty = () => screens.push("出題できる単語が足りません");
+  s.elements.quizWord.closest = () => ({ scrollIntoView() {} });
+  s.prefersReducedMotion = () => true;
+  s.startReview(["change", "convert"], { shuffle: false });
+  assert.deepEqual(screens, ["出題できる単語が足りません"]);
+});
+
+test("全候補が出題不能の場合だけ1択不採点の案内を出す", () => {
+  const words = overlappingWords().slice(0, 2);
+  const s = quizSandbox(words);
+  const before = JSON.stringify(s.appState);
+  assert.equal(s.buildQuiz(), null);
+  assert.match(s.quizEmptyReason, /1択の問題は採点されません/);
+  assert.equal(s.normalQuizQuestionNumber, 0);
+  s.renderReviewQuiz();
+  assert.equal(s.reviewSession, null);
+  assert.equal(s.reviewResult, null);
+  assert.match(s.quizEmptyReason, /1択の問題は採点されません/);
+  assert.equal(s.readSavedReviewProgress(), null);
+  assert.equal(JSON.stringify(s.appState), before);
 });
 
 // ============================================================================
