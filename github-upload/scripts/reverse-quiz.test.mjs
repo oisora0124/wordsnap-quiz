@@ -27,7 +27,7 @@ const html = readFileSync(join(here, "..", "publish", "index.html"), "utf8");
 
 // 波括弧の対応をとって関数本体を丸ごと切り出す（quiz-quality.test.mjsと同じ実装）。
 function extractFunction(name) {
-  const start = html.indexOf(`function ${name}(`);
+  const start = Math.max(html.indexOf(`function ${name}(`), html.indexOf(`function* ${name}(`));
   if (start < 0) throw new Error(`function ${name} not found`);
   const paramOpen = html.indexOf("(", start);
   let paren = 0;
@@ -128,8 +128,8 @@ function buildQuizSandbox() {
     "const elements = { quizFeedback: { textContent: '' } };",
     "const appState = { words: [] };",
     "const quizSelectedDeckWords = () => appState.words;",
-    "const availableQuizWords = () => appState.words;",
-    extractFunction("chooseNextWord"),
+    "const availableQuizWords = (words) => words.slice();",
+    extractFunction("quizCandidateOrder"),
     // 仮習得の検証待ち判定。逆方向を強制的に英→日へ戻すガードが使う
     // （本習得への確定は意味4択の正解が条件なので、日→英では永久に確定しない）。
     extractFunction("isMasteryVerificationDue"),
@@ -572,7 +572,7 @@ function buildGradeQuizSandbox() {
     "function trackUsage() {}",
     "function updateStreakOnAnswer() {}",
     "function bumpTodayAnswerCount() {}",
-    "function recordRecoveryProbeAnswer() {}",
+    "function recordRecoveryAnswer() {}",
     "function highlightChoices() {}",
     "function highlightTermInSentence() { return ''; }",
     "function autoSpeakEnabled() { return false; }",
@@ -1171,7 +1171,7 @@ test("おまかせ: 仮習得の検証待ち語は、設定が日→英でも英
     W("m4", "urban", "都会の", "adj"),
   ]);
   b.setDirection("reverse");
-  // chooseNextWord は期限到来済みの語を最優先で返すので、target が選ばれる
+  // quizCandidateOrder は期限到来済みの語を最優先で返すので、target が選ばれる
   const quiz = b.buildQuiz();
   assert.ok(quiz, "問題が作られること");
   assert.equal(quiz.answer.id, "m1", "期限到来済みの検証待ち語が選ばれること（前提の確認）");

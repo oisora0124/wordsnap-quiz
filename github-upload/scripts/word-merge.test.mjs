@@ -113,7 +113,7 @@ function makeWordRuntime() {
   return context.__wordRuntime;
 }
 
-function makeLearningRuntime() {
+function makeLearningRuntime(clock = Date) {
   const schedulerSource = sourceBetween("function scheduleReview(", "\nfunction shuffle(");
   const pieces = [
     "const SRS_DAY_MS = 86400000;",
@@ -126,18 +126,53 @@ function makeLearningRuntime() {
     "const personalAccuracyFactorCached = () => 1;",
     "const adaptiveSrsMultiplier = () => 1;",
     "const appState = { quizCounter: 10 };",
+    "const quizSelectedDeckWords = () => appState.words;",
+    extractFunction("eligibleReviewWords"),
+    extractFunction("eligibleSrsWords"),
+    extractFunction("availableQuizWords"),
+    extractConstant("WRONG_COOLDOWN_MS"),
     extractFunction("nonNegativeNumber"),
     extractFunction("nonNegativeInteger"),
     "Math.random = () => 0.5;",
     schedulerSource,
-    "globalThis.__learningRuntime = { applyLearningResult };",
+    "globalThis.__learningRuntime = { applyLearningResult, availableQuizWords, appState, WRONG_COOLDOWN_MS };",
   ];
-  const context = {};
+  const context = { Date: clock };
   vm.runInNewContext(pieces.join("\n\n"), context, { filename: "learning-update-runtime.js" });
   return context.__learningRuntime;
 }
 
 const runtime = makeWordRuntime();
+
+test("誤答から5分後に正解した語は、古いタイマーが同期で戻っても次の候補を譲る", () => {
+  let now = Date.now() - 600_000;
+  const s = makeLearningRuntime({ now: () => now });
+  const a = word({ id: "A" });
+  const b = word({ id: "B", learning: learning({ status: "new", nextReviewAt: 0 }) });
+  s.appState.words = [a, b];
+  const candidates = () => Array.from(s.availableQuizWords(), (w) => w.id);
+  s.appState.quizCounter += 1;
+  s.applyLearningResult(a, false, false, now);
+  a.learning.blockedUntil = now + s.WRONG_COOLDOWN_MS;
+  const old = structuredClone(a);
+  assert.deepEqual(candidates(), ["B"]);
+  now = old.learning.blockedUntil;
+  assert.deepEqual(candidates(), ["A"]);
+  now += 6000;
+  s.appState.quizCounter += 1;
+  s.applyLearningResult(a, true, false, now, { responseMs: 6000 });
+  assert.deepEqual(candidates(), ["B"]);
+
+  a.learning.blockedUntil = 0;
+  const merged = runtime.mergeWord(a, old);
+  assert.equal(merged.learning.blockedUntil, old.learning.blockedUntil);
+  s.appState.words = [merged, b];
+  assert.deepEqual(candidates(), ["B"]);
+  delete merged.learning.lastSrsResult;
+  s.appState.words[0] = runtime.normalizeWord(merged);
+  assert.equal(s.appState.words[0].learning.lastSrsResult, "");
+  assert.deepEqual(candidates(), ["A"], "旧データは5分経過で再出題する");
+});
 
 function learning(overrides = {}) {
   return {

@@ -1405,7 +1405,7 @@ test("復帰の計画は学習状態を書き換えない（純粋関数であ�
 // --- 復帰トリアージの通し動作 ------------------------------------------
 // カード表示 → 抜き取り開始 → 回答 → 保持率推定 → 今日ぶんの提示 までを
 // 実コードで通す。とくに「回答していない語の学習状態が変わらない」ことを固定する。
-function buildRecoveryFlowSandbox(words) {
+function buildRecoveryFlowSandbox(words, useHistory = false) {
   const store = new Map();
   const sandbox = {
     __words: words,
@@ -1445,8 +1445,8 @@ function buildRecoveryFlowSandbox(words) {
     "const statsCardHeader = (a, b) => `<h3>${a}</h3><span>${b}</span>`;",
     // 実際の buildDailyActivity と同じ形（{answers, correct, terms}）。
     // 数値Mapに差し替えていたせいで、値の読み違いを検出できていなかった。
-    "const localDateString = (d = new Date()) => new Date(d).toISOString().slice(0, 10);",
-    "const buildDailyActivity = () => { const m = new Map();" +
+    extractFunction("localDateString"),
+    useHistory ? extractFunction("buildDailyActivity") : "const buildDailyActivity = () => { const m = new Map();" +
       " for (let i = 0; i < 7; i += 1) { const k = localDateString(new Date(Date.now() - i * 86400000));" +
       " m.set(k, { answers: 25, correct: 20, terms: new Set() }); } return m; };",
     "const startReview = (...a) => startReviewStub(...a);",
@@ -1458,11 +1458,11 @@ function buildRecoveryFlowSandbox(words) {
     extractFunction("recentDailyAnswerCount"),
     `const RECOVERY_MIN_PROBE_ANSWERS = ${html.match(/const RECOVERY_MIN_PROBE_ANSWERS = (\d+);/)[1]};`,
     extractFunction("startRecoveryProbe"),
-    extractFunction("recordRecoveryProbeAnswer"),
+    extractFunction("recordRecoveryAnswer"),
     extractFunction("finishRecoveryProbe"),
     extractFunction("startRecoveryToday"),
     extractFunction("statsRecoveryCard"),
-    "globalThis.__f = { statsRecoveryCard, startRecoveryProbe, recordRecoveryProbeAnswer," +
+    "globalThis.__f = { statsRecoveryCard, startRecoveryProbe, recordRecoveryAnswer," +
       " finishRecoveryProbe, startRecoveryToday, loadRecoveryState, saveRecoveryState," +
       " recentDailyAnswerCount," +
       " setReviewSession: (v) => { reviewSession = v; } };",
@@ -1523,8 +1523,8 @@ test("復帰: 抜き取りの結果から保持率を出し、今日ぶんだけ
   f.startRecoveryProbe();
   const state = f.loadRecoveryState();
   // 抜き取り対象を「解いた」ことにする（半分正解）。実際の回答経路と同じく、
-  // 回答のたびに recordRecoveryProbeAnswer を呼ぶ。
-  state.probeIds.forEach((id, i) => f.recordRecoveryProbeAnswer(id, i % 2 === 0));
+  // 回答のたびに recordRecoveryAnswer を呼ぶ。
+  state.probeIds.forEach((id, i) => f.recordRecoveryAnswer(id, i % 2 === 0));
   f.finishRecoveryProbe();
   const after = f.loadRecoveryState();
   assert.equal(after.probeDone, true, "抜き取り完了として記録する");
@@ -1547,7 +1547,7 @@ test("復帰: 今日ぶんは1日の上限を超えず、未回答語の状態�
   const { f, started } = buildRecoveryFlowSandbox(words);
   f.startRecoveryProbe();
   const state = f.loadRecoveryState();
-  state.probeIds.forEach((id, i) => f.recordRecoveryProbeAnswer(id, i % 3 !== 0));
+  state.probeIds.forEach((id, i) => f.recordRecoveryAnswer(id, i % 3 !== 0));
   f.finishRecoveryProbe();
   const snapshot = JSON.parse(JSON.stringify(words.map((w) => w.learning)));
   f.startRecoveryToday();
@@ -1678,8 +1678,8 @@ test("復帰: 誤答の再挑戦で保持率が100%に化けない（最初の�
   f.startRecoveryProbe();
   const state = f.loadRecoveryState();
   // 実際の復習では誤答は再出題される。最初は全問落として、その後に全問正解した想定。
-  for (const id of state.probeIds) f.recordRecoveryProbeAnswer(id, false);
-  for (const id of state.probeIds) f.recordRecoveryProbeAnswer(id, true);
+  for (const id of state.probeIds) f.recordRecoveryAnswer(id, false);
+  for (const id of state.probeIds) f.recordRecoveryAnswer(id, true);
   f.finishRecoveryProbe();
   const after = f.loadRecoveryState();
   assert.equal(after.probeDone, true);
@@ -1696,7 +1696,7 @@ test("復帰: 通常の復習で同じ語に答えても、抜き取りの結果
 
   // 通常の復習セッション（復帰の印を持たない）に切り替えて、同じ語に答える。
   f.setReviewSession({ recoverySessionId: "" });
-  for (const id of ids) f.recordRecoveryProbeAnswer(id, true);
+  for (const id of ids) f.recordRecoveryAnswer(id, true);
   assert.equal(
     Object.keys(f.loadRecoveryState().probeAnswers).length,
     0,
@@ -1705,12 +1705,12 @@ test("復帰: 通常の復習で同じ語に答えても、抜き取りの結果
 
   // 別の復帰セッション（IDが違う）の回答も数えない。
   f.setReviewSession({ recoverySessionId: "rp-other" });
-  for (const id of ids) f.recordRecoveryProbeAnswer(id, true);
+  for (const id of ids) f.recordRecoveryAnswer(id, true);
   assert.equal(Object.keys(f.loadRecoveryState().probeAnswers).length, 0, "別セッションも数えない");
 
   // 正しいセッションなら数える。
   f.setReviewSession({ recoverySessionId: f.loadRecoveryState().sessionId });
-  f.recordRecoveryProbeAnswer(ids[0], true);
+  f.recordRecoveryAnswer(ids[0], true);
   assert.equal(Object.keys(f.loadRecoveryState().probeAnswers).length, 1, "自セッションは数える");
 });
 
@@ -1719,7 +1719,7 @@ test("復帰: 1語だけ答えて中断しても確定せず、続きから再�
   const { f } = buildRecoveryFlowSandbox(words);
   f.startRecoveryProbe();
   const state = f.loadRecoveryState();
-  f.recordRecoveryProbeAnswer(state.probeIds[0], true);
+  f.recordRecoveryAnswer(state.probeIds[0], true);
   f.finishRecoveryProbe({ force: true }); // 中断に相当
   const after = f.loadRecoveryState();
   assert.equal(after.probeDone, false, "1語で確定してはいけない");
@@ -1733,7 +1733,7 @@ test("復帰: 十分な数を答えてから中断すれば、その結果で計
   const { f } = buildRecoveryFlowSandbox(words);
   f.startRecoveryProbe();
   const state = f.loadRecoveryState();
-  state.probeIds.slice(0, 12).forEach((id, i) => f.recordRecoveryProbeAnswer(id, i % 2 === 0));
+  state.probeIds.slice(0, 12).forEach((id, i) => f.recordRecoveryAnswer(id, i % 2 === 0));
   f.finishRecoveryProbe({ force: true });
   assert.equal(f.loadRecoveryState().probeDone, true, "十分な数がそろえば確定してよい");
 });
@@ -1745,6 +1745,77 @@ test("復帰: 1日の上限が実際の学習量に追従する（値の読み�
   assert.equal(f.recentDailyAnswerCount(), 25, "answers を読めている");
   f.startRecoveryProbe();
   assert.equal(f.loadRecoveryState().dailyCap, 25, "上限が実際の学習量になる");
+});
+
+test("復帰: 12月1日に新しく始めるプランは11月20〜23日の各15回答を使う", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(2026, 11, 1, 12) });
+  const words = makeLapsedWords(60);
+  for (const w of words) w.history = [];
+  // 窓の外にある学習日を多くしても、最後の回答日までの7暦日だけを数える。
+  for (const day of [1, 2, 3, 4, 5, 20, 21, 22, 23]) {
+    const count = day < 20 ? 50 : 15;
+    for (let i = 0; i < count; i += 1) {
+      words[i].history.push({ at: new Date(2026, 10, day, 12).toISOString(), correct: true });
+    }
+  }
+  // 未来の日付の履歴が 1 件あっても、休む前の学習量を拾う。
+  words[0].history.push({ at: new Date(2026, 11, 11, 12).toISOString(), correct: true });
+  const { f } = buildRecoveryFlowSandbox(words, true);
+  f.startRecoveryProbe();
+  assert.equal(f.loadRecoveryState().dailyCap, 15);
+});
+
+test("復帰: 学習日が偶数なら中央の大きい方を取り、履歴なしと上下限も従来どおり", () => {
+  for (const [counts, expected] of [[[], 40], [[12, 19], 19], [[2], 10], [[90], 80]]) {
+    const words = makeLapsedWords(100);
+    for (const w of words) w.history = [];
+    counts.forEach((count, day) => {
+      for (let i = 0; i < count; i += 1) {
+        words[i].history.push({ at: new Date(2026, 10, 21 + day, 12).toISOString(), correct: true });
+      }
+    });
+    const { f } = buildRecoveryFlowSandbox(words, true);
+    f.startRecoveryProbe();
+    assert.equal(f.loadRecoveryState().dailyCap, expected);
+  }
+});
+
+test("復帰: 旧プランの40語を同日中は重複計上せず、翌日に40語を割り当て直す", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(2026, 11, 1, 23, 55) });
+  const words = makeLapsedWords(100);
+  const { f, started } = buildRecoveryFlowSandbox(words);
+  f.saveRecoveryState({ sessionId: "rp-old", probeDone: true, retention: new Map(), dailyCap: 40 });
+  const checkCount = (n) => assert.ok(f.statsRecoveryCard().includes(`<span>${n}</span><small>語（今日）`));
+  checkCount(40);
+  f.startRecoveryToday();
+  const first = started().at(-1);
+  assert.equal(first.ids.length, 40);
+  for (const id of first.ids) {
+    f.recordRecoveryAnswer(id, true);
+    words.find((w) => w.id === id).learning.nextReviewAt = Date.now() + 7 * DAY;
+  }
+  checkCount(0);
+  assert.ok(f.statsRecoveryCard().includes("あと2日"), "残り60語を翌日から40語、20語の2日で解く");
+  assert.ok(!f.statsRecoveryCard().includes("recoveryTodayButton"), "翌日まで当日分の開始ボタンを出さない");
+  assert.ok(f.statsRecoveryCard().includes("recoveryDismissButton"), "上限に達しても通常の復習に戻れる");
+  f.startRecoveryToday();
+  assert.equal(started().length, 1, "同日2回目は開始しない");
+  t.mock.timers.tick(5 * 60 * 1000);
+  checkCount(40);
+  f.startRecoveryToday();
+  const next = started().at(-1);
+  assert.equal(next.ids.length, 40);
+  assert.ok(next.ids.every((id) => !first.ids.includes(id)));
+
+  // 誤答で同じ語がキューに戻る場合と、通常の復習で別の語を解いた場合。
+  f.recordRecoveryAnswer(next.ids[0], false);
+  f.recordRecoveryAnswer(next.ids[0], true);
+  f.setReviewSession({ recoverySessionId: "" });
+  f.recordRecoveryAnswer(next.ids[1], true);
+  checkCount(39);
+  f.startRecoveryToday();
+  assert.equal(started().at(-1).ids.length, 39);
+  assert.ok(!started().at(-1).ids.includes(next.ids[0]), "まだ期限到来でも当日の回答済み語は飛ばす");
 });
 
 test("復帰: 抜き取り対象が全部消えたら、復帰の記録ごと捨てる", () => {
@@ -1761,7 +1832,7 @@ test("復帰: 期限切れが0件になっても例外にならない", () => {
   const { f } = buildRecoveryFlowSandbox(words);
   f.startRecoveryProbe();
   const state = f.loadRecoveryState();
-  state.probeIds.forEach((id) => f.recordRecoveryProbeAnswer(id, true));
+  state.probeIds.forEach((id) => f.recordRecoveryAnswer(id, true));
   f.finishRecoveryProbe();
   // 別タブや同期で期限切れが解消された想定。
   for (const w of words) w.learning.nextReviewAt = Date.now() + 86400000;

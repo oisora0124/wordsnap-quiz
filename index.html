@@ -7307,7 +7307,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.149</span>
+        <span class="app-footer-version">バージョン 1.0.150</span>
         <span class="app-footer-note">
           ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
         </span>
@@ -7492,7 +7492,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.149";
+  const APP_REV = "1.0.150";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -19942,6 +19942,8 @@ let flashcardRevealed = false;
 let reviewResult = null;
 let quizStarted = false;
 // 誤答を1件も用意できなかったときだけ、通常の「復習待ち」と区別した空状態を表示する。
+const QUIZ_NO_DISTRACTORS =
+  "意味の異なる単語をもう1語以上登録するか、同じ日本語訳だけの単語が続かないよう訳を見直してください。1択の問題は採点されません。";
 let quizEmptyReason = "";
 // 通常クイズ（エンドレス）の「◯問目」表示用。「クイズを始める」を押すたびに1から数え直す。
 let normalQuizQuestionNumber = 0;
@@ -29812,10 +29814,10 @@ function setFlashcardUiActive(active) {
   }
 }
 
-function renderQuiz() {
+function renderQuiz(newQuestion = false) {
   setFlashcardUiActive(Boolean(flashcardSession));
   renderAccuracy();
-  renderQuizProgress();
+  if (!reviewSession) renderQuizProgress();
   renderDailyGoalChip();
   renderQuizScope();
   renderQuizLearningProgress();
@@ -29886,8 +29888,9 @@ function renderQuiz() {
     return;
   }
 
-  if (!currentQuiz || !appState.words.some((word) => word.id === currentQuiz.answer.id)) {
-    currentQuiz = availableQuizWords().length > 0 ? buildQuiz() : null;
+  if (newQuestion || !currentQuiz || !appState.words.some((word) => word.id === currentQuiz.answer.id)) {
+    currentQuiz = buildQuiz();
+    renderQuizProgress();
   }
 
   if (!currentQuiz) {
@@ -30140,8 +30143,7 @@ function persistReviewProgress() {
         mixFormat: reviewSession.mixFormat,
         formatSeed: reviewSession.formatSeed,
         reverse: reviewSession.reverse, // 出題の向きも維持する（再開で向きが変わらないように）
-        // 復帰の抜き取りの印。これを落とすと「▶ 再開」で続けた回答が抜き取りに数えられず、
-        // 終わったはずの抜き取りが「続きを解く」のまま残って同じ語をもう一度解かされる。
+        // 「▶ 再開」後の回答も、元の抜き取りや当日分に数えるための印。
         recoverySessionId: reviewSession.recoverySessionId || "",
         easyOrder: Boolean(reviewSession.easyOrder), // 進捗欄の「現在 A1」表示を再開後も保つ
         missedIds: reviewSession.missedIds,
@@ -30226,20 +30228,24 @@ function resumeSavedReview() {
     reverse: Boolean(saved.reverse),
     missedIds: Array.isArray(saved.missedIds) ? saved.missedIds : [],
     easyOrder: Boolean(saved.easyOrder),
-    // 抜き取りの印は startReview と同じ形（空文字＝通常のセッション）で戻す。
-    // 旧い保存データには無いので空文字になり、従来どおり通常の復習として続く。
     recoverySessionId: String(saved.recoverySessionId || ""),
   };
+  // 旧版の「今日のぶん」は印を持たない。中断時に開いていた旧プランにだけ結び直す。
+  if (!reviewSession.recoverySessionId && saved.label === "復帰プラン") {
+    const state = loadRecoveryState();
+    if (state?.probeDone && !state.answerDay && saved.savedAt >= state.startedAt) {
+      reviewSession.recoverySessionId = `today:${state.sessionId}`;
+    }
+  }
   reviewResult = null; // 再開したら前回の結果表示は消す
   quizEmptyReason = "";
-  const remaining = saved.queue.length;
   currentQuiz = null;
   persistReviewProgress();
   renderQuiz();
   elements.quizWord.closest(".panel").scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
   // renderQuiz() の中で「全単語ブロック中」等により即座に endReview されると reviewSession は
   // null になっている。その場合は endReview 側のメッセージを優先し、ここでは上書きしない。
-  if (reviewSession) setStatus(`前回の続きから再開しました（残り${remaining}語）。`);
+  if (reviewSession) setStatus(`前回の続きから再開しました（残り${reviewSession.queue.length}語）。`);
 }
 
 function normalizeQuizContextAmount(value) {
@@ -30295,8 +30301,7 @@ function startReview(ids, options = {}) {
     reverse: resolveQuizReverse(),
     missedIds: [], // このセッション中に一度でも間違えた単語ID（完走時のサマリ用）
     easyOrder: Boolean(options.easyOrder), // やさしい順モード（進捗欄に現在レベルを表示）
-    // 復帰の抜き取りセッションだけに付く印。通常の復習で同じ語に答えた結果を
-    // 抜き取りの結果として数えないために使う。
+    // 復帰の抜き取りと今日のぶんを識別し、通常の復習で解いた語が混ざるのを防ぐ。
     recoverySessionId: String(options.recoverySessionId || ""),
   };
   reviewResult = null; // 新しいセッションを始めたら前回の結果表示は消す
@@ -30306,12 +30311,11 @@ function startReview(ids, options = {}) {
   // ライブラリの「選んだ単語を解く」等、クイズタブ以外から開始してもセッションが
   // 見えるように必ずクイズタブへ切り替える（すでにクイズタブなら実質no-op）。
   // scrollIntoView は非表示パネルでは効かないため、切替を先に行う。
-  setActiveStep("quiz", { sound: false });
-  renderQuiz();
+  setActiveStep("quiz", { sound: false }); // タブの再描画で最初の問題か出題不能の案内を出す
   elements.quizWord.closest(".panel").scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
   // renderQuiz() の中で「選んだ単語が全部ブロック中」等により即座に endReview されると
   // reviewSession は null になっている。その場合は endReview 側のメッセージを優先する。
-  if (reviewSession) setStatus(`${valid.length}語の${label}を開始しました。`);
+  if (reviewSession) setStatus(`${reviewSession.total}語の${label}を開始しました。`);
 }
 
 // 全単語を定着度スコアの低い順（未出題=最優先）で出題する。
@@ -30321,7 +30325,8 @@ function eligibleReviewWords(words = quizSelectedDeckWords()) {
     (word) =>
       word.learning.status === "review" &&
       (word.learning.reviewAt <= appState.quizCounter ||
-        (word.learning.blockedUntil > 0 && word.learning.blockedUntil <= now)),
+        (word.learning.lastSrsResult !== "correct" &&
+          word.learning.blockedUntil > 0 && word.learning.blockedUntil <= now)),
   );
 }
 
@@ -30448,7 +30453,7 @@ function estimateStratumRetention(probeResults) {
 // 推定保持率の高い層から順に、1日あたりの上限で区切って割り当てる。
 // 高い層を先にするのは、覚え直しが速く済む語から片づけたほうが山が早く減り、
 // 「戻ってきた甲斐がある」状態を最初に作れるため。低い層は結局どのみち複数日かかる。
-function buildRecoveryPlan(strata, retention, dailyCap = RECOVERY_DEFAULT_DAILY_CAP) {
+function buildRecoveryPlan(strata, retention, dailyCap = RECOVERY_DEFAULT_DAILY_CAP, todayAnsweredIds = []) {
   const cap = Math.max(1, Math.floor(Number(dailyCap) || RECOVERY_DEFAULT_DAILY_CAP));
   const keys = [...strata.keys()].sort((a, b) => {
     const ra = retention.has(a) ? retention.get(a) : 0.5;
@@ -30462,9 +30467,13 @@ function buildRecoveryPlan(strata, retention, dailyCap = RECOVERY_DEFAULT_DAILY_
     );
     for (const w of pool) ordered.push(w.id);
   }
-  const days = [];
-  for (let i = 0; i < ordered.length; i += cap) days.push(ordered.slice(i, i + cap));
-  return { orderedIds: ordered, days, dailyCap: cap, totalDays: days.length };
+  const answered = new Set(todayAnsweredIds);
+  const today = ordered.filter((id) => !answered.has(id)).slice(0, Math.max(0, cap - answered.size));
+  const todaySet = new Set(today);
+  const later = ordered.filter((id) => !todaySet.has(id));
+  const days = ordered.length ? [today] : [];
+  for (let i = 0; i < later.length; i += cap) days.push(later.slice(i, i + cap));
+  return { orderedIds: ordered, days, dailyCap: cap, totalDays: days.filter((ids) => ids.length > 0).length };
 }
 
 // 復帰モードを出すかどうか。数が少ないうちは普通に復習すればよいので出さない。
@@ -30481,7 +30490,8 @@ function loadRecoveryState() {
     const raw = JSON.parse(localStorage.getItem(RECOVERY_KEY));
     if (!raw || typeof raw !== "object") return null;
     const retention = new Map(Array.isArray(raw.retention) ? raw.retention : []);
-    return {
+    const today = localDateString();
+    const state = {
       startedAt: Number(raw.startedAt) || 0,
       sessionId: String(raw.sessionId || ""),
       probeIds: Array.isArray(raw.probeIds) ? raw.probeIds.map(String) : [],
@@ -30493,7 +30503,13 @@ function loadRecoveryState() {
       retention,
       dailyCap: Math.max(1, Math.floor(Number(raw.dailyCap) || RECOVERY_DEFAULT_DAILY_CAP)),
       totalAtStart: Math.max(0, Math.floor(Number(raw.totalAtStart) || 0)),
+      answerDay: raw.answerDay ? today : "",
+      todayAnsweredIds: raw.answerDay === today && Array.isArray(raw.todayAnsweredIds)
+        ? [...new Set(raw.todayAnsweredIds.filter((id) => typeof id === "string" && id))]
+        : [],
     };
+    // 日付が変わった分はここでは保存しない（読み込みだけで別タブの当日分を上書きしない）。
+    return state;
   } catch {
     return null;
   }
@@ -33414,6 +33430,7 @@ function mixedFormatUsesContext(session, wordId) {
 
 function buildReviewQuiz() {
   quizEmptyReason = "";
+  let skipped = false;
   while (reviewSession.queue.length) {
     const answer = appState.words.find((word) => word.id === reviewSession.queue[0]);
     if (!answer) {
@@ -33521,13 +33538,18 @@ function buildReviewQuiz() {
       confusedIdsWithinScope(confusionPartnersFor(loadConfusionStore(confusionKey), answer.id), scopeWords),
     );
     if (distractors.length === 0) {
-      // 正解だけの1択で採点するとSRSが不当に進む。通常・総復習・苦手復習・resumeの
-      // どの入口でも、誤答を1件も作れない場合は問題を返さず共通の空状態へ合流させる。
-      quizEmptyReason =
-        "意味の異なる単語をもう1語以上登録するか、同じ日本語訳だけの単語が続かないよう訳を見直してください。1択の問題は採点されません。";
-      // この語の切り替え理由を持ち越さない（次の問題で無関係な注記が出るのを防ぐ）
+      // 正解だけの1択は採点せず、このセッションの残りの語を試す。
+      if (reviewSession.recoverySessionId) dropUnansweredRecoveryWord(answer.id);
+      if (reviewSession.missedIds.includes(answer.id)) {
+        // 誤答後の再挑戦なら、既に解いた1語として結果と誤答記録に残す。
+        reviewSession.queue.shift();
+        persistReviewProgress();
+      } else {
+        dropWordFromReviewSession(answer.id);
+      }
+      skipped = true;
       contextFallbackNote = "";
-      return null;
+      continue;
     }
     // 逆方向は選択肢に英単語(term)を出す。answer自体は実データのまま変更せず、
     // 選択肢だけ {id, label} に包む（buildQuiz / buildContextChoices と同じやり方）。
@@ -33556,6 +33578,7 @@ function buildReviewQuiz() {
       confusionKey, // 取り違えの記録先（作成時の利用者。採点時に識別が変わっていたら記録しない）
     };
   }
+  if (skipped) quizEmptyReason = QUIZ_NO_DISTRACTORS;
   return null;
 }
 
@@ -33578,33 +33601,33 @@ function renderReviewQuiz() {
     endReview("同期で対象の単語がすべて消えたため、復習を終了しました。");
     return;
   }
+  if (!currentQuiz && reviewSession.queue.length) currentQuiz = buildReviewQuiz();
+  renderQuizProgress();
   elements.quizScope.textContent = reviewScopeText();
 
-  // 採点済みの問題は描き直さない（最後の1問を採点した直後に同期で再描画されても、正誤の色と
-  // 完成文を保つ。「次の問題」で下の完了表示へ進む）。
+  // 採点済みの問題は「次の問題」まで正誤の色と完成文を保つ。
   if (currentQuiz?.answered) return;
 
   if (reviewSession.queue.length === 0) {
-    elements.quizWord.textContent = "復習完了！";
-    elements.choices.innerHTML = "";
-    if (!elements.quizFeedback.textContent) {
-      elements.quizFeedback.textContent = "「次の問題」で通常出題に戻ります。";
-    }
-    return;
-  }
-
-  if (!currentQuiz) currentQuiz = buildReviewQuiz();
-  if (!currentQuiz) {
-    if (quizEmptyReason) {
-      // セッションを残すと再描画のたびに同じ出題不能問題へ戻るため、安全に終了して
-      // renderQuizEmpty と同じ案内を表示する。学習状態・回答履歴は一切更新しない。
+    if (!quizEmptyReason) {
+      elements.quizWord.textContent = "復習完了！";
+      elements.choices.innerHTML = "";
+      if (!elements.quizFeedback.textContent) {
+        elements.quizFeedback.textContent = "「次の問題」で通常出題に戻ります。";
+      }
+    } else if (reviewSession.total > 0) {
+      // 未回答の残りがすべて出題不能でも、解き終えた語の結果は表示する。
+      quizEmptyReason = "";
+      reviewResult = buildReviewResult(reviewSession);
+      endReview(buildReviewSummaryMessage(reviewSession));
+    } else {
+      if (reviewSession.recoverySessionId) finishRecoveryProbe();
       clearSavedReviewProgress();
       reviewSession = null;
       reviewResult = null;
       quizStarted = false;
+      renderQuizScope();
       renderQuizEmpty();
-    } else {
-      endReview("復習できる単語がありませんでした。");
     }
     return;
   }
@@ -33626,64 +33649,60 @@ function highlightChoices(choiceId) {
 
 function buildQuiz() {
   quizEmptyReason = "";
-  const words = availableQuizWords();
-  // 直前に出題した単語は候補から外し、同じ問題の2連続を避ける。
-  // ただし候補がその1語しかない場合は除外しない（出題が止まるのを防ぐ）。
-  const lastAnswerId = currentQuiz?.answer?.id;
-  const candidates =
-    lastAnswerId && words.length > 1 ? words.filter((word) => word.id !== lastAnswerId) : words;
-  const answer = chooseNextWord(candidates);
-  if (!answer) return null;
-  const pool = quizSelectedDeckWords().filter((word) => word.id !== answer.id);
-  const others = appState.words.filter((word) => word.id !== answer.id);
-  const basePool = pool.length >= 3 ? pool : others;
-  // 出題の向き。おまかせクイズは1問ごとに引く（ミックスで問題ごとに変わる）。
-  // 範囲クイズ・復習セッションは startReview でセッション単位に固定する。
-  // 既定のforwardではMath.random()を消費しないため、設定を触らない限り
-  // 既存の乱数列・出題内容は完全に同一のまま。
-  // 仮習得の検証待ちの語だけは必ず英→日にする（本習得への確定は意味4択の正解が
-  // 条件で、日→英では永久に確定しない）。理由は buildReviewQuiz 側と同じ。
-  const reverse = resolveQuizReverse() && !isMasteryVerificationDue(answer);
-  // 過去に取り違えた相手が出題範囲に居れば、誤答に1つ混ぜる（居なければ従来どおり）
-  // 範囲が小さくて basePool が全単語へ広がっていても、相手は選んだ範囲（pool）の語に限る。
-  // 記録の領域（利用者ごと）は問題を作った時点で決め、問題に持たせる（採点時の照合に使う）。
-  const confusionKey = confusionStoreKey();
-  const distractors = pickDistractorsWithFallback(
-    basePool,
-    others,
-    answer,
-    reverse,
-    confusedIdsWithinScope(confusionPartnersFor(loadConfusionStore(confusionKey), answer.id), pool),
-  );
-  if (distractors.length === 0) {
-    // 1択のまま正解扱いにできないよう、通常クイズも問題生成の時点で止める。
-    quizEmptyReason =
-      "意味の異なる単語をもう1語以上登録するか、同じ日本語訳だけの単語が続かないよう訳を見直してください。1択の問題は採点されません。";
-    return null;
+  const scoped = quizSelectedDeckWords();
+  const reverseSetting = resolveQuizReverse();
+  let skipped = false;
+  for (const answer of quizCandidateOrder(scoped, currentQuiz?.answer?.id)) {
+    const pool = scoped.filter((word) => word.id !== answer.id);
+    const others = appState.words.filter((word) => word.id !== answer.id);
+    const basePool = pool.length >= 3 ? pool : others;
+    // 出題の向き。おまかせクイズは1問ごとに引く（ミックスで問題ごとに変わる）。
+    // 範囲クイズ・復習セッションは startReview でセッション単位に固定する。
+    // 既定のforwardではMath.random()を消費しないため、設定を触らない限り
+    // 既存の乱数列・出題内容は完全に同一のまま。
+    // 仮習得の検証待ちの語だけは必ず英→日にする（本習得への確定は意味4択の正解が
+    // 条件で、日→英では永久に確定しない）。理由は buildReviewQuiz 側と同じ。
+    const reverse = reverseSetting && !isMasteryVerificationDue(answer);
+    // 過去に取り違えた相手が出題範囲に居れば、誤答に1つ混ぜる（居なければ従来どおり）
+    // 範囲が小さくて basePool が全単語へ広がっていても、相手は選んだ範囲（pool）の語に限る。
+    // 記録の領域（利用者ごと）は問題を作った時点で決め、問題に持たせる（採点時の照合に使う）。
+    const confusionKey = confusionStoreKey();
+    const distractors = pickDistractorsWithFallback(
+      basePool,
+      others,
+      answer,
+      reverse,
+      confusedIdsWithinScope(confusionPartnersFor(loadConfusionStore(confusionKey), answer.id), pool),
+    );
+    if (distractors.length === 0) {
+      skipped = true;
+      continue;
+    }
+    // 逆方向（日→英）は選択肢に英単語(term)を出す。answer自体は実データのまま変更せず、
+    // 選択肢だけ {id, label} の軽量オブジェクトに包む（buildContextChoicesと同じやり方）。
+    // wordオブジェクトへ直接labelを足すと、appState.wordsの実データが汚れてしまうため。
+    const choiceSource = reverse
+      ? [answer, ...distractors].map((word) => ({ id: word.id, label: word.term }))
+      : [answer, ...distractors];
+    const choices = shuffle(choiceSource);
+    // 選択肢が4未満になったときだけ注記を出す（解答すると上書きされて消える）
+    elements.quizFeedback.textContent = choiceCountNote(choices);
+    normalQuizQuestionNumber += 1; // 通常クイズ（エンドレス）の「◯問目」表示用
+    return {
+      answer,
+      choices,
+      answered: false,
+      shownAt: Date.now(), // 回答時間の計測起点（速度による習得判定に使う）
+      ...quizSrsSnapshot(answer), // srsDueAtStart と progressStamp
+      reverse, // 日→英クイズかどうか（採点・promptMode判定・自動読み上げの答え漏れ対策に使う）
+      confusionKey, // 取り違えの記録先（作成時の利用者。採点時に識別が変わっていたら記録しない）
+    };
   }
-  // 逆方向（日→英）は選択肢に英単語(term)を出す。answer自体は実データのまま変更せず、
-  // 選択肢だけ {id, label} の軽量オブジェクトに包む（buildContextChoicesと同じやり方）。
-  // wordオブジェクトへ直接labelを足すと、appState.wordsの実データが汚れてしまうため。
-  const choiceSource = reverse
-    ? [answer, ...distractors].map((word) => ({ id: word.id, label: word.term }))
-    : [answer, ...distractors];
-  const choices = shuffle(choiceSource);
-  // 選択肢が4未満になったときだけ注記を出す（解答すると上書きされて消える）
-  elements.quizFeedback.textContent = choiceCountNote(choices);
-  normalQuizQuestionNumber += 1; // 通常クイズ（エンドレス）の「◯問目」表示用
-  return {
-    answer,
-    choices,
-    answered: false,
-    shownAt: Date.now(), // 回答時間の計測起点（速度による習得判定に使う）
-    ...quizSrsSnapshot(answer), // srsDueAtStart と progressStamp
-    reverse, // 日→英クイズかどうか（採点・promptMode判定・自動読み上げの答え漏れ対策に使う）
-    confusionKey, // 取り違えの記録先（作成時の利用者。採点時に識別が変わっていたら記録しない）
-  };
+  if (skipped) quizEmptyReason = QUIZ_NO_DISTRACTORS;
+  return null;
 }
 
-function availableQuizWords() {
-  const scoped = quizSelectedDeckWords();
+function availableQuizWords(scoped = quizSelectedDeckWords()) {
   // 日次SRSはmasteredも含むため、従来のstatusベース候補より先に扱う。
   const dueSrs = eligibleSrsWords(scoped);
   if (dueSrs.length > 0) return dueSrs;
@@ -33712,11 +33731,17 @@ function availableQuizWords() {
   return scoped.filter((word) => word.learning.status === "review");
 }
 
-function chooseNextWord(words) {
+// 上位の候補をすべて試した場合だけ、次の優先グループへ進む。
+function* quizCandidateOrder(scoped, lastAnswerId) {
   const now = Date.now();
-  return words
-    .slice()
-    .sort((a, b) => {
+  let remaining = scoped;
+  while (remaining.length) {
+    const group = availableQuizWords(remaining);
+    if (!group.length) return;
+    group.sort((a, b) => {
+      // 同じグループでは直前の語を最後に試す。
+      if (a.id === lastAnswerId && b.id !== lastAnswerId) return 1;
+      if (b.id === lastAnswerId && a.id !== lastAnswerId) return -1;
       const dueA = Number(a.learning?.nextReviewAt || 0);
       const dueB = Number(b.learning?.nextReviewAt || 0);
       const isDueA = dueA > 0 && dueA <= now;
@@ -33727,7 +33752,11 @@ function chooseNextWord(words) {
         return a.learning.status === "review" ? -1 : 1;
       }
       return a.addedAt.localeCompare(b.addedAt);
-    })[0];
+    });
+    yield* group;
+    const tried = new Set(group);
+    remaining = remaining.filter((word) => !tried.has(word));
+  }
 }
 
 function scheduleReview(word) {
@@ -34643,6 +34672,7 @@ function startRecoveryProbe() {
     probeAnswers: {},
     probeDone: false,
     retention: new Map(),
+    answerDay: localDateString(),
     dailyCap: Math.max(10, Math.min(80, recentPerDay || RECOVERY_DEFAULT_DAILY_CAP)),
     totalAtStart: overdue.length,
   });
@@ -34671,18 +34701,34 @@ function resumeRecoveryProbe() {
   });
 }
 
-// 抜き取り中の回答を、その場で1語1回だけ記録する。
+// 出題できなかった未回答語を、同じ抜き取りの「続きを解く」からも外す。
+function dropUnansweredRecoveryWord(id) {
+  const state = loadRecoveryState();
+  if (!state || state.probeDone || state.sessionId !== reviewSession.recoverySessionId) return;
+  if (Object.prototype.hasOwnProperty.call(state.probeAnswers, id)) return;
+  state.probeIds = state.probeIds.filter((wordId) => wordId !== id);
+  delete state.probeStrata[id];
+  saveRecoveryState(state.probeIds.length ? state : null);
+}
+
+// 復帰プランでは当日の消化数を、抜き取りでは各語の最初の回答を記録する。
 // 履歴を後から読む方式では、誤答が再出題される（endReview まで queue に戻る）ため
 // 最後の試行＝正解を拾ってしまい、保持率がほぼ100%に化ける。測りたいのは
 // 「最初に思い出せたか」なので、最初の回答だけを取る。
-function recordRecoveryProbeAnswer(wordId, isCorrect) {
+function recordRecoveryAnswer(wordId, isCorrect) {
+  const sessionId = reviewSession?.recoverySessionId;
+  if (!sessionId) return;
   const state = loadRecoveryState();
-  if (!state || state.probeDone) return;
-  // いま動いているセッションが、この抜き取りのものかを確認する。
-  // 確認しないと、通常の復習で同じ語に答えた結果まで混ざる。
-  if (!reviewSession || reviewSession.recoverySessionId !== state.sessionId) return;
   const id = String(wordId || "");
-  if (!id || !state.probeIds.includes(id)) return;
+  if (!state || !id) return;
+  if (state.probeDone) {
+    if (sessionId !== `today:${state.sessionId}` || state.todayAnsweredIds.includes(id)) return;
+    state.answerDay ||= localDateString();
+    state.todayAnsweredIds.push(id);
+    saveRecoveryState(state);
+    return;
+  }
+  if (sessionId !== state.sessionId || !state.probeIds.includes(id)) return;
   if (Object.prototype.hasOwnProperty.call(state.probeAnswers, id)) return; // 最初の1回だけ
   state.probeAnswers[id] = isCorrect === true;
   saveRecoveryState(state);
@@ -34733,24 +34779,26 @@ function startRecoveryToday() {
     renderStatsCharts(buildDailyActivity());
     return;
   }
-  const plan = buildRecoveryPlan(groupRecoveryStrata(overdue, now), state.retention, state.dailyCap);
+  const plan = buildRecoveryPlan(groupRecoveryStrata(overdue, now), state.retention, state.dailyCap, state.todayAnsweredIds);
   const todayIds = plan.days[0] || [];
   if (todayIds.length === 0) return;
-  startReview(todayIds, { label: "復帰プラン", shuffle: false });
+  startReview(todayIds, { label: "復帰プラン", shuffle: false, recoverySessionId: `today:${state.sessionId}` });
 }
 
-// 直近7日で1日あたり何語answeredしたかの中央値（0なら判定不能）。
-// buildDailyActivity() の値は { answers, correct, terms } なので answers を読む。
-// ここを取り違えると常に0となり、1日の上限が既定値に貼りついたまま利用者の
-// 実際の学習量に追従しなくなる。
-function recentDailyAnswerCount(now = Date.now()) {
+// 最後に回答した日までの7暦日から、学習した日の回答数の中央値を取る。
+function recentDailyAnswerCount() {
   const byDay = buildDailyActivity();
   if (!(byDay instanceof Map) || byDay.size === 0) return 0;
-  const since = new Set();
-  for (let i = 0; i < 7; i += 1) since.add(localDateString(new Date(now - i * SRS_DAY_MS)));
+  // 時計のずれや取り込みで未来の日付の履歴があっても、今日より後は数えない。
+  const today = localDateString();
+  const last = [...byDay.keys()].filter((key) => key <= today).sort().pop();
+  if (!last) return 0;
+  const start = new Date(`${last}T12:00:00`);
+  start.setDate(start.getDate() - 6);
+  const since = localDateString(start);
   const counts = [];
   for (const [key, value] of byDay) {
-    if (!since.has(key)) continue;
+    if (key < since || key > last) continue;
     const n = Math.floor(Number(value?.answers) || 0);
     if (n > 0) counts.push(n);
   }
@@ -34883,7 +34931,7 @@ function statsRecoveryCard() {
 
   // 抜き取り済み。推定保持率と、今日ぶんの割り当てを見せる。
   const strata = groupRecoveryStrata(overdue, now);
-  const plan = buildRecoveryPlan(strata, state.retention, state.dailyCap);
+  const plan = buildRecoveryPlan(strata, state.retention, state.dailyCap, state.todayAnsweredIds);
   const rates = [...state.retention.values()];
   const overall = rates.length
     ? Math.round((rates.reduce((a, b) => a + b, 0) / rates.length) * 100)
@@ -34909,7 +34957,9 @@ function statsRecoveryCard() {
     `<span>このペースで <strong>あと${escapeHtml(plan.totalDays)}日</strong></span>` +
     `</div>` +
     `</div>` +
-    `<button type="button" id="recoveryTodayButton">今日のぶんを始める</button>` +
+    (todayIds.length
+      ? `<button type="button" id="recoveryTodayButton">今日のぶんを始める</button>`
+      : `<span>今日のぶんは完了です。続きは明日。</span>`) +
     `</div>` +
     `<p class="stats-recovery-note">覚えていそうな単語から順に出します。まだ解いていない単語の学習記録は変わりません。</p>` +
     `<div class="actions"><button type="button" class="ghost" id="recoveryDismissButton">通常の復習に戻す</button></div>` +
@@ -36181,8 +36231,8 @@ function gradeQuiz(choiceId, dontKnow = false, options = {}) {
   // 再集計されると今回の解答が二重に数えられるため。
   bumpTodayAnswerCount();
   word.history.push({ at: new Date().toISOString(), correct: isCorrect });
-  // 復帰の抜き取り中なら、この語の「最初の回答」だけを控える（誤答の再挑戦を拾わない）。
-  recordRecoveryProbeAnswer(word.id, isCorrect);
+  // 抜き取りの結果と復帰プランの当日分は、再挑戦しても1語1回だけ数える。
+  recordRecoveryAnswer(word.id, isCorrect);
   // フラッシュカードで「確実」と申告していた語なら、ここで検証する。
   // 意味4択に限る（例文は形式が違うため混ぜない）。フラッシュカード自身では検証しない。
   if (!currentQuiz.flashcard) {
@@ -38483,9 +38533,9 @@ elements.startQuizButton.addEventListener("click", () => {
   quizStarted = true;
   quizSessionStats = { answered: 0, correct: 0 };
   normalQuizQuestionNumber = 0; // 「◯問目」を1から数え直す（buildQuiz内で+1される）
-  currentQuiz = availableQuizWords().length > 0 ? buildQuiz() : null;
+  currentQuiz = null;
+  renderQuiz(true);
   playSound(currentQuiz ? "next" : "wrong");
-  renderQuiz();
   // 設定欄が消えたぶん、問題カードを画面の上に持ってくる
   elements.quizWord.closest(".panel").scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
 });
@@ -38543,21 +38593,14 @@ elements.nextQuizButton.addEventListener("click", () => {
       playSound("success");
       return;
     }
-    currentQuiz = buildReviewQuiz();
+    currentQuiz = null;
     playSound("next");
     renderQuiz();
     return;
   }
 
-  if (availableQuizWords().length === 0) {
-    currentQuiz = null;
-    playSound("wrong");
-    renderQuiz();
-    return;
-  }
-  currentQuiz = buildQuiz();
-  playSound("next");
-  renderQuiz();
+  renderQuiz(true);
+  playSound(currentQuiz ? "next" : "wrong");
 });
 
 elements.generalReviewButton.addEventListener("click", startGeneralReview);
