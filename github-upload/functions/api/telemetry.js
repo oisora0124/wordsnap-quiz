@@ -57,7 +57,8 @@ const RATE_WINDOW_MS = 24 * 60 * 60 * 1000;
 // wv_ はAIキー暗号化同期のvault key。封筒の復号鍵そのものなので、
 // 万一エラー文へ混ざっても保存・表示されないよう伏せる対象に含める。
 // wa_ はアカウントID。
-const SECRET_PATTERN = /w(s|k|r|v|a)?_[0-9a-f]{16,}/gi;
+// sk- も同じ置換で処理し、API キーの途中に wk_ 等が現れてもキー全体を伏せる。
+const SECRET_PATTERN = /w(s|k|r|v|a)?_[0-9a-f]{16,}|(?<![\w.-])sk-[a-z0-9_-]{16,}(?![\w-]|\.\w)|(?<=\bkey=)sk-[a-z0-9_-]{16,}/gi;
 // トークンは `{"accountId":` を base64url にした固定の頭（eyJhY2NvdW50SWQi）＋"."＋43 文字の HMAC。
 const ACCOUNT_TOKEN_PATTERN = /eyJhY2NvdW50SWQi[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{43}/g;
 // challenge はちょうど 43 文字の base64url。メールのローカル部・ドメイン・URL の一部は除くため前後の文字を見る。
@@ -69,8 +70,27 @@ const URL_QUERY_PATTERN = new RegExp(
   `\\b(https?://[^${URL_TERMINATORS}?#]+)\\?[^#${URL_TERMINATORS}]*`,
   "gi",
 );
-// 文字列や行の先頭に置かれた `w=` も伏せる。
-const W_QUERY_PATTERN = new RegExp(`(^|[?&\\s])(w=)[^&#${URL_TERMINATORS}]*`, "gim");
+// 文字列や行の先頭に置かれた `w=` も伏せる。貼り付け欄が受け付ける wordsnap= と syncId= も同じ扱い（feedback.js と揃える）。
+const W_QUERY_PATTERN = new RegExp(
+  `(^|[?&\\s\\p{Ps}\\p{Pi}<"'\\x60])((?:w|wordsnap|syncId)=)` +
+  // w="key" のように値だけを引用した場合も、開き引用符を残して値を伏せる。
+  `(["'\\x60](?=[a-z0-9_-]))?[^&#${URL_TERMINATORS}\\p{Pe}\\p{Pf}>"'\\x60]*`,
+  "gimu",
+);
+// ローカル部の途中から再照合しない。引用符内のエスケープも一組として読み飛ばす。
+const EMAIL_ATOM = /[\p{L}\p{M}\p{N}\p{So}\p{Sk}\u200d.!#$%&'*+/=?^_`{|}~-]/u.source;
+// 最初の区切りを後続ラベルでも使い、example.com の後の和文の句点は残す。
+const EMAIL_DOMAIN = /[\p{L}\p{M}\p{N}-]+(?<dot>[.。．｡])(?:[\p{L}\p{M}\p{N}-]+\k<dot>)*(?:xn--[a-z0-9-]+|[\p{L}\p{M}]{2,})(?![\p{L}\p{M}\p{N}-])/u.source;
+const STACK_LOCATION = /[\p{L}\p{M}\p{N}_.-]+\.(?:[cm]?[jt]sx?|html?|vue|svelte):\d/u.source;
+const EMAIL_PATTERN = new RegExp(
+  String.raw`\\["\\]|("(?:[^"\\\r\n]|\\[^\r\n])+"|(?<!${EMAIL_ATOM})${EMAIL_ATOM}+)@(?!${STACK_LOCATION})${EMAIL_DOMAIN}`, "giu",
+);
+const WORDBANK_PRERELEASE = /(?:^|=)wordbank@\d+\.\d+\.\d+-[a-z0-9-]+(?:\.[a-z0-9-]+)*$/i;
+const BEARER_PATTERN = /\b(Bearer[ \t]+["']?)[a-z0-9._~+/-]+=*/gi;
+// 単独の長い16進値と、末尾にパディングがある長いBase64値に絞る。
+// パス・ファイル名の一部や、英数字だけの一般の関数名は残す。
+const HEX_PATTERN = /(?<![\w.@/+\-])[a-f0-9]{32,}(?![\w@/+\-]|\.\w)/gi;
+const PADDED_BASE64_PATTERN = /(?<![\w.@/+\-])[a-z0-9+/]{42,}={1,2}(?![\w@/+=-]|\.\w)/gi;
 
 function json(body, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(body), {
@@ -92,13 +112,20 @@ function cleanText(value) {
   return out;
 }
 
-// 同期用の個人キーと、URLに残った従来形式の ?w= 値を保存前に必ず消す。
+// URLのクエリを先に落とし、メールや認証情報は断片に分かれる前に丸ごと伏せる。
 function redactSecrets(value) {
   return String(value || "")
     .replace(URL_QUERY_PATTERN, "$1?[redacted]")
-    .replace(W_QUERY_PATTERN, "$1$2[redacted]")
+    .replace(W_QUERY_PATTERN, "$1$2$3[redacted]")
+    .replace(EMAIL_PATTERN, (match, local) => {
+      if (!local || WORDBANK_PRERELEASE.test(match)) return match;
+      return "[email]";
+    })
+    .replace(BEARER_PATTERN, "$1[redacted]")
     .replace(SECRET_PATTERN, "[redacted]")
     .replace(ACCOUNT_TOKEN_PATTERN, "[redacted]")
+    .replace(PADDED_BASE64_PATTERN, "[redacted]")
+    .replace(HEX_PATTERN, "[redacted]")
     .replace(CHALLENGE_PATTERN, "$1[redacted]");
 }
 

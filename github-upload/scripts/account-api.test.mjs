@@ -693,6 +693,34 @@ test("トークン: remove-passkey 後はそのパスキーのトークンが 40
   }
 });
 
+test("パスキー追加の書き込み直前に認証元のキーが消えたら登録を拒否する", async () => {
+  const db = createTestDatabase();
+  try {
+    const env = makeEnv(db);
+    const a = await signUp(env);
+    const add = async (key) => {
+      const options = await call(env, "add-passkey-options", {}, { token: a.token });
+      assert.equal(options.status, 200);
+      return call(env, "add-passkey", { credential: await key.makeCredential(options.data) }, { token: a.token });
+    };
+    const remaining = await FakeAuthenticator.create();
+    assert.equal((await add(remaining)).status, 200);
+
+    const prepare = db.prepare.bind(db);
+    db.prepare = (sql) => {
+      if (/INSERT OR IGNORE INTO passkeys/i.test(sql)) {
+        db.db.prepare("DELETE FROM passkeys WHERE credential_id = ?").run(a.auth.id);
+      }
+      return prepare(sql);
+    };
+    assert.equal((await add(await FakeAuthenticator.create())).status, 403);
+    const rows = db.db.prepare("SELECT credential_id FROM passkeys WHERE account_id = ?").all(a.accountId);
+    assert.deepEqual(rows.map((row) => row.credential_id), [remaining.id]);
+  } finally {
+    db.close();
+  }
+});
+
 // ---- KEK ----
 
 test("KEK ローテーション: 新鍵を先頭に足すと開けたときに包み直し、旧鍵を外しても開ける", async () => {

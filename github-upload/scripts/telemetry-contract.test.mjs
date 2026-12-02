@@ -3,7 +3,9 @@
 // fail-open、書き込み専用であることを固定する。
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
@@ -551,12 +553,130 @@ test("上限は大きすぎない（1クエリに集中させない）", () => {
   assert.ok(TELEMETRY_PRUNE_LIMIT <= 5000, `上限が大きすぎる: ${TELEMETRY_PRUNE_LIMIT}`);
 });
 
-test("伏せ字はメールアドレス・URL・長い識別子を巻き込まない", async () => {
+test("長いメールアドレスも保存前に伏せ、URLと長い識別子は残す", async () => {
   const db = new FakeD1();
   const email = `${"a".repeat(50)}@example.com`;
   const url = `https://wordbank.pages.dev/${"p".repeat(43)}/x.js`;
   const ident = "x".repeat(60);
   const { response } = await post(db, { events: [{ kind: "error", name: "TypeError", detail: `${email} ${url} ${ident}` }] });
   assert.equal(response.status, 200);
-  assert.equal(db.inserted[0].detail, `${email} ${url} ${ident}`);
+  assert.equal(db.inserted[0].detail, `[email] ${url} ${ident}`);
+});
+
+test("エラー名と詳細の連絡先・認証情報を伏せ、スタック位置とバージョンを残す", async () => {
+  const db = new FakeD1();
+  const email = "O'Neil+quiz@sub.example.org";
+  const apiKey = `sk-proj-test-wk_${"ab".repeat(10)}_suffix`;
+  const hex = "0123456789abcdef".repeat(4);
+  const base64 = Buffer.alloc(32, 0xfb).toString("base64");
+  const stack = [
+    "    at reviewCard (https://wordbank.example/app-1.2.3.min.js:120:7)",
+    "reviewCard@app.min.js:120:7",
+    "renderCard@Deck.tsx:43:5",
+    `    at loadDeck (assets/${hex}.js:45:9)`,
+  ].join("\n");
+  const { response } = await post(db, { events: [{
+    kind: "error",
+    name: `wordbank@1.2.3 failed for ${email}`,
+    detail: [
+      `連絡先<${email}>、予備 "quiz group"@example.com、dev!ops@example.org。`,
+      "Authorization: bEaReR mock.part/three+four==",
+      `key=${apiKey} hex=${hex} base64=${base64}`,
+      stack,
+    ].join("\n"),
+  }] });
+  assert.equal(response.status, 200);
+  assert.equal(db.inserted[0].name, "wordbank@1.2.3 failed for [email]");
+  assert.equal(db.inserted[0].detail, [
+    "連絡先<[email]>、予備 [email]、[email]。",
+    "Authorization: bEaReR [redacted]",
+    "key=[redacted] hex=[redacted] base64=[redacted]",
+    stack,
+  ].join("\n"));
+});
+
+for (const [description, detail, expected] of [
+  ["スタックのファイル名", "reviewCard@app.min_abcd.js:120:7", "reviewCard@app.min_abcd.js:120:7"],
+  ["プレリリース版", "wordbank@1.2.3-alpha.beta", "wordbank@1.2.3-alpha.beta"],
+  ["ラベル付きの版", "version=wordbank@1.2.3-alpha.beta+build.1", "version=wordbank@1.2.3-alpha.beta+build.1"],
+  ["日本語のローカル部", "山田太郎@example.com", "[email]"],
+  ["絵文字を含むローカル部", "山田🍀太郎@example.com", "[email]"],
+  ["日本語のドメイン", "alice@例え.テスト", "[email]"],
+  ["和文のドメイン区切りと句点", "alice@例え。テスト alice@example.com。保存失敗", "[email] [email]。保存失敗"],
+  ["引用符付き Bearer", 'Authorization: Bearer "mock.part/three+four=="', 'Authorization: Bearer "[redacted]"'],
+  ["ピリオドが続くキー", "key=sk-proj-zzzzzzzzzzzzzzzzzzzzzzzz.AuthError", "key=[redacted].AuthError"],
+]) {
+  test(`テレメトリ保存時の${description}`, async () => {
+    const db = new FakeD1();
+    const { response } = await post(db, { events: [{ kind: "error", name: "Error", detail }] });
+    assert.equal(response.status, 200);
+    assert.equal(db.inserted[0].detail, expected);
+  });
+}
+
+test("メールに似た不一致入力で長さあたりの処理時間が急増しない", async () => {
+  async function batchTime(length) {
+    const detail = "a".repeat(length / 2 - 1) + "@" + "a.".repeat(length / 4 - 1) + "a!";
+    const events = Array(20).fill({ kind: "error", name: "Error", detail });
+    const db = new FakeD1();
+    const samples = [];
+    for (let i = 0; i < 11; i++) {
+      const start = performance.now();
+      const { response } = await post(db, { events });
+      samples.push(performance.now() - start);
+      assert.equal(response.status, 200);
+    }
+    assert.equal(db.inserted.at(-1).detail, detail);
+    return samples.sort((a, b) => a - b)[5];
+  }
+  const short = await batchTime(100);
+  const long = await batchTime(600);
+  assert.ok(long < short * 12, `100文字 ${short} ms、600文字 ${long} ms`);
+});
+
+test("Wrangler の先頭ログを読み飛ばし、解析エラーは固定文言で記録する", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "telemetry-report-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // CLI の npx 呼び出しだけを差し替え、実際に書き出されたレポートを検査する。
+  const stub = `
+    import childProcess from "node:child_process";
+    import { syncBuiltinESMExports } from "node:module";
+    const row = { success: true, results: [{ n: 1 }] };
+    const log = '{"level":"info"}\\n';
+    const outputs = [
+      log + JSON.stringify([row], null, 2), log + JSON.stringify(row), "notice\\n[x@y.io]",
+      "[\\n" + JSON.stringify(row), // 配列が閉じていない。内側の行は単独の応答にしない。
+    ];
+    childProcess.execFileSync = () => outputs.shift() ?? JSON.stringify([row]);
+    syncBuiltinESMExports();
+  `;
+  assert.throws(() => execFileSync(process.execPath, [
+    "--import", "data:text/javascript," + encodeURIComponent(stub),
+    join(here, "../../tools/telemetry-report.mjs"), "--out", dir,
+  ], { stdio: "pipe" }), { status: 1 });
+  const files = readdirSync(dir);
+  const report = JSON.parse(readFileSync(join(dir, files.find((f) => f.endsWith(".json"))), "utf8"));
+  assert.deepEqual(report.results.coverage, [{ n: 1 }]);
+  assert.deepEqual(report.results.app_rev, [{ n: 1 }]);
+  assert.equal(report.errors.usage_total, "wrangler の応答を解析できない");
+  assert.equal(report.errors.usage_recent, "wrangler の応答を解析できない");
+  for (const file of files) assert.doesNotMatch(readFileSync(join(dir, file), "utf8"), /x@y\.io/);
+});
+
+test("同期キーの別名（wordsnap= / syncId=）も w= と同じく伏せる", async () => {
+  const db = new FakeD1();
+  const { response } = await post(db, { events: [{ kind: "error", name: "TypeError", detail: "wordsnap=legacy-key-1 syncId=legacy-key-2 other=keep" }] });
+  assert.equal(response.status, 200);
+  assert.equal(db.inserted[0].detail, "wordsnap=[redacted] syncId=[redacted] other=keep");
+});
+
+test("括弧や引用符に入れた同期キー3形式の値だけを伏せる", async () => {
+  const db = new FakeD1();
+  const detail = "「wordsnap=legacy-test」と表示。『syncId=old-id』の次に“w=short-key”、'syncId=one'と\"w=two\"（wordsnap=three）。" +
+    '"?syncId=query"の後、“ w=spaced”の後、 w="quoted-key"です。';
+  const { response } = await post(db, { events: [{ kind: "error", name: "TypeError", detail }] });
+  assert.equal(response.status, 200);
+  assert.equal(db.inserted[0].detail,
+    "「wordsnap=[redacted]」と表示。『syncId=[redacted]』の次に“w=[redacted]”、'syncId=[redacted]'と\"w=[redacted]\"（wordsnap=[redacted]）。" +
+    '"?syncId=[redacted]"の後、“ w=[redacted]”の後、 w="[redacted]"です。');
 });

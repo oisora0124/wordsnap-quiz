@@ -7307,7 +7307,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.147</span>
+        <span class="app-footer-version">バージョン 1.0.148</span>
         <span class="app-footer-note">
           ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
         </span>
@@ -7492,7 +7492,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.147";
+  const APP_REV = "1.0.148";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -23918,6 +23918,13 @@ function mergeAppStates(localState, remoteState, suppliedOptions) {
     }
   }
 
+  // 重複IDが端末ごとに異なる順序で再採番されても、別の単語へ成績を付け替えない。
+  // 単語帳は移動で変わるため、同じカードかどうかはIDと正規化した単語名で判定する。
+  const matchingWordById = (word) => {
+    const existing = wordById.get(word.id);
+    return existing && normalizeTerm(existing.term) === normalizeTerm(word.term) ? existing : null;
+  };
+
   const addWord = (word, source) => {
     // local/remoteは上で正規化済み。ここではマージ中にdeckIdだけ読み替えた浅いコピーで十分。
     const next = { ...word, deckId: remapDeckId(word.deckId) };
@@ -23934,21 +23941,17 @@ function mergeAppStates(localState, remoteState, suppliedOptions) {
       deletedAt >= wordAddedMs(next) &&
       deletedAt >= wordProgressMs(next)
     ) return;
-    const existingById = wordById.get(next.id);
-    // 重複IDが端末ごとに異なる順序で再採番されても、別の単語へ成績を付け替えない。
-    // ID一致を使うのは正規化した単語も一致するときだけ。ここで単語帳の一致まで求めると、
-    // 片方の端末で単語帳を移動した単語（単語帳の削除に伴う移動を含む）が
-    // 移動前後の2件へ複製されてしまうため、判定は単語名にとどめる。
-    const matchingById =
-      existingById && normalizeTerm(existingById.term) === normalizeTerm(next.term)
-        ? existingById
-        : null;
-    const existing = matchingById || wordByTermDeck.get(wordKey(next));
+    const existing = matchingWordById(next) || wordByTermDeck.get(wordKey(next));
     if (existing) {
+      const oldKey = wordKey(existing);
       const merged = mergeWord(existing, next, source);
       Object.assign(existing, merged);
       wordById.set(existing.id, existing);
-      wordByTermDeck.set(wordKey(existing), existing);
+      const newKey = wordKey(existing);
+      if (oldKey !== newKey && wordByTermDeck.get(oldKey) === existing) {
+        wordByTermDeck.delete(oldKey);
+      }
+      wordByTermDeck.set(newKey, existing);
       return;
     }
     mergedWords.push(next);
@@ -23957,7 +23960,17 @@ function mergeAppStates(localState, remoteState, suppliedOptions) {
   };
 
   local.words.forEach((word) => addWord(word, "local"));
-  remote.words.forEach((word) => addWord(word, "remote"));
+  // 同じカードの移動を先に反映し、移動元への新規追加が古い索引に吸収されるのを防ぐ。
+  const remainingWords = [];
+  for (const word of remote.words) {
+    const existing = matchingWordById(word);
+    if (existing && existing.deckId !== remapDeckId(word.deckId)) {
+      addWord(word, "remote");
+    } else {
+      remainingWords.push(word);
+    }
+  }
+  remainingWords.forEach((word) => addWord(word, "remote"));
 
   const mergedWordKeys = new Set(mergedWords.map(wordKey));
   const mergedTrash = mergeTrashEntries([local.trash, remote.trash], remapDeckId).filter(

@@ -457,6 +457,28 @@ test("先頭や行頭の w= も伏せる", async () => {
   assert.ok(saved.includes("を貼りました"), "本文は残すこと");
 });
 
+test("wordsnap= と syncId= の貼り付けも w= と同じ境界で伏せる", async () => {
+  const db = new FakeD1();
+  const { response } = await post(db, {
+    category: "bug",
+    message: "wordsnap=first。次は ?syncId=second&wordsnap=third#末尾\nsyncId=fourth xwordsnap=表示",
+  });
+  assert.equal(response.status, 200);
+  assert.equal(db.inserted[0].message,
+    "wordsnap=[伏せ字]。次は ?syncId=[伏せ字]&wordsnap=[伏せ字]#末尾\nsyncId=[伏せ字] xwordsnap=表示");
+});
+
+test("括弧や引用符に入れた同期キー3形式の値だけを伏せる", async () => {
+  const db = new FakeD1();
+  const message = "「wordsnap=legacy-test」と表示。『syncId=old-id』の次に“w=short-key”、'syncId=one'と\"w=two\"（wordsnap=three）。" +
+    '"?syncId=query"の後、“ w=spaced”の後、 w="quoted-key"です。';
+  const { response } = await post(db, { category: "bug", message });
+  assert.equal(response.status, 200);
+  assert.equal(db.inserted[0].message,
+    "「wordsnap=[伏せ字]」と表示。『syncId=[伏せ字]』の次に“w=[伏せ字]”、'syncId=[伏せ字]'と\"w=[伏せ字]\"（wordsnap=[伏せ字]）。" +
+    '"?syncId=[伏せ字]"の後、“ w=[伏せ字]”の後、 w="[伏せ字]"です。');
+});
+
 test("伏せ字は長いメールアドレス・URL を巻き込まない（連絡先が読めること）", async () => {
   const db = new FakeD1();
   const email = `${"a".repeat(50)}@example.com`;

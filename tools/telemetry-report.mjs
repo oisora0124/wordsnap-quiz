@@ -143,11 +143,26 @@ function runRemote(sql) {
     ["--yes", "wrangler", "d1", "execute", D1_NAME, "--remote", "--json", "--command", sql.replace(/\s+/g, " ").trim()],
     { cwd: PAGES_DIR, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 },
   );
-  // wrangler --json は [{ results, success, meta }] を返す。前後にログが混ざることがあるので最初の '[' から読む。
-  const parsed = JSON.parse(out.slice(out.indexOf("[")));
-  const first = Array.isArray(parsed) ? parsed[0] : parsed;
-  if (!first || first.success === false) throw new Error(`wrangler の応答が success ではない: ${out.slice(0, 400)}`);
-  return first.results ?? [];
+  // ログは1行ずつ読み飛ばし、複数行の応答は先頭からまとめて解析する。
+  for (const line of out.matchAll(/[\[{].*$/gm)) {
+    let parsed;
+    try {
+      parsed = JSON.parse(line[0]);
+    } catch {
+      // [INFO] などのログと、オブジェクトやその配列の先頭を区別する。
+      if (!/^[\[{]\s*(?:["{]|$)/.test(line[0])) continue;
+      try {
+        parsed = JSON.parse(out.slice(line.index));
+      } catch {
+        break;
+      }
+    }
+    const first = Array.isArray(parsed) ? parsed[0] : parsed;
+    if (first?.success === false) throw new Error("wrangler が問い合わせの失敗を返した");
+    if (Array.isArray(first?.results)) return first.results;
+    if (first?.success === true) throw new Error("wrangler の応答に results 配列がない");
+  }
+  throw new Error("wrangler の応答を解析できない");
 }
 
 let localDb = null;

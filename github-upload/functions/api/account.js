@@ -739,10 +739,11 @@ const OPS = {
           `INSERT OR IGNORE INTO passkeys (credential_id, account_id, public_key, alg, sign_count, backup_eligible, backed_up, created_at, last_used_at)
            SELECT ?, ?, ?, ?, ?, ?, ?, ?, 0
            WHERE EXISTS (SELECT 1 FROM accounts WHERE account_id = ?)
+             AND EXISTS (SELECT 1 FROM passkeys WHERE credential_id = ? AND account_id = ?)
              AND (SELECT COUNT(*) FROM passkeys WHERE account_id = ?) < ?`,
         )
         .bind(reg.credentialId, auth.accountId, reg.publicKey, reg.alg, reg.signCount, reg.be ? 1 : 0, reg.bs ? 1 : 0, ctx.now,
-          auth.accountId, auth.accountId, MAX_PASSKEYS)
+          auth.accountId, auth.cid, auth.accountId, auth.accountId, MAX_PASSKEYS)
         .run();
     } catch {
       throw new Deny();
