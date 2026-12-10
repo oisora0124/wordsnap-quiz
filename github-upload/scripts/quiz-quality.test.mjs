@@ -466,7 +466,7 @@ test("adaptive SRS: multiplier=1 keeps legacy intervals exactly; scaling shifts 
 // 学習スケジューラ本体（scheduleReview〜applyLearningResult）を、切替可能な
 // 個人適応フラグ付きで丸ごと実行するサンドボックス。係数は固定スタブにして
 // 「倍率の通り道」だけを検証する（係数関数自体の検証は上の純関数テストが担う）。
-function buildLearningSandbox() {
+function buildLearningSandbox(random = 0.5) {
   const start = html.indexOf("function scheduleReview(");
   const end = html.indexOf("\nfunction shuffle(", start);
   if (start < 0 || end <= start) throw new Error("learning scheduler source not found");
@@ -483,11 +483,15 @@ function buildLearningSandbox() {
     "const adaptiveSrsMultiplier = ({ wordFactor, personalFactor, fastCorrect }) =>" +
       " Math.min(1.6, Math.max(0.5, wordFactor * personalFactor * (fastCorrect ? 1.1 : 1)));",
     "const appState = { quizCounter: 10 };",
-    "Math.random = () => 0.5;",
+    "Math.random = () => random;",
     html.slice(start, end),
-    "globalThis.__l = { applyLearningResult, setAdaptive: (v) => { __adaptive = v; } };",
+    extractFunction("eligibleReviewWords"),
+    extractFunction("eligibleSrsWords"),
+    extractFunction("availableQuizWords"),
+    "globalThis.__l = { appState, applyLearningResult, eligibleReviewWords, eligibleSrsWords," +
+      " availableQuizWords, setAdaptive: (v) => { __adaptive = v; } };",
   ];
-  const sandbox = {};
+  const sandbox = { random };
   new Script(pieces.join("\n\n"), { filename: "adaptive-learning-check.js" }).runInNewContext(sandbox);
   return sandbox.__l;
 }
@@ -1871,6 +1875,91 @@ const freshWord = () => ({
     srsUpdatedAt: 0,
     lastSrsResult: "",
   },
+});
+
+test("短期の出し直しは通常・遅い正解で5〜8問後、誤答で2〜3問後", () => {
+  for (const [random, correctDelay, wrongDelay] of [
+    [0, 5, 2], [0.25, 6, 2], [0.5, 7, 3], [0.999, 8, 3],
+  ]) {
+    const L = buildLearningSandbox(random);
+    const counter = L.appState.quizCounter;
+    for (const [correct, responseMs, delay] of [
+      [true, 1000, correctDelay], [true, 5000, correctDelay], [false, 1000, wrongDelay],
+    ]) {
+      const word = freshWord();
+      L.appState.quizCounter = counter;
+      L.applyLearningResult(word, correct, false, Date.now(), { responseMs });
+      assert.equal(word.learning.reviewAt, counter + delay);
+      L.appState.quizCounter = counter + delay - 1;
+      assert.equal(L.eligibleReviewWords([word]).length, 0);
+      L.appState.quizCounter++;
+      assert.equal(L.eligibleReviewWords([word])[0], word);
+    }
+  }
+});
+
+test("復習中の正解に遅い正解・あやふやが続くと、新しい語を優先して翌日のSRSに回す", () => {
+  const P = buildLearningPersistenceSandbox();
+  const now = Date.now();
+  const tomorrow = now + 86_400_000;
+  const slow = { responseMs: 5000 };
+  const mid = { promptMode: "flashcard", selfAssessment: "mid", skipSpeedGate: true };
+  for (const [first, second] of [[slow, slow], [{ responseMs: 1000 }, slow], [mid, mid]]) {
+    const L = buildLearningSandbox();
+    const word = freshWord();
+    L.applyLearningResult(word, true, false, now - 1000, first);
+    const previous = { ...word.learning };
+    L.appState.quizCounter = previous.reviewAt;
+    L.applyLearningResult(word, true, false, now, second);
+    assert.equal(word.learning.status, "review");
+    assert.equal(word.learning.correctStreak, 1);
+    assert.equal(word.learning.srsStage, previous.srsStage);
+    assert.equal(word.learning.nextReviewAt, tomorrow);
+
+    const saved = P.normalizeLearning(JSON.parse(JSON.stringify(word)));
+    // 古い状態とのマージ（新しい回答が勝つ）でも、翌日待ちのまま残る。
+    const merged = [P.mergeLearningState(previous, saved), P.mergeLearningState(saved, previous)];
+    L.appState.quizCounter += 100;
+    for (const learning of [word.learning, saved, ...merged]) {
+      const restored = { learning };
+      assert.equal(L.eligibleReviewWords([restored]).length, 0);
+      const fresh = freshWord();
+      assert.equal(L.availableQuizWords([restored, fresh])[0], fresh);
+      assert.equal(L.availableQuizWords([restored])[0], restored);
+      assert.equal(L.eligibleSrsWords([restored], tomorrow - 1).length, 0);
+      assert.equal(L.eligibleSrsWords([restored], tomorrow)[0], restored);
+    }
+  }
+});
+
+test("直前の結果が正解と記録されていない復習語は、遅い正解でも1回は出し直す", () => {
+  const L = buildLearningSandbox();
+  const word = freshWord();
+  Object.assign(word.learning, { status: "review", correctStreak: 1, lastSrsResult: "", reviewAt: 3 });
+  L.applyLearningResult(word, true, false, Date.now(), { responseMs: 5000 });
+  assert.equal(word.learning.reviewAt, L.appState.quizCounter + 7);
+  assert.equal(word.learning.lastSrsResult, "correct");
+});
+
+test("翌日待ちの語しか残っていないときは、答えてから時間が経った語から順に出す", () => {
+  const L = buildLearningSandbox();
+  const now = Date.now();
+  const words = [1, 2, 3].map((n) => {
+    const word = freshWord();
+    word.id = `w${n}`;
+    Object.assign(word.learning, {
+      status: "review", correctStreak: 1, lastSrsResult: "correct", reviewAt: 0,
+      nextReviewAt: now + 86_400_000, srsUpdatedAt: now - 1000 + n,
+    });
+    return word;
+  });
+  const order = [];
+  for (let i = 0; i < 6; i++) {
+    const [next] = L.availableQuizWords(words);
+    order.push(next.id);
+    L.applyLearningResult(next, true, false, now + i, { responseMs: 5000 });
+  }
+  assert.deepEqual(order, ["w1", "w2", "w3", "w1", "w2", "w3"]);
 });
 
 test("確信度: 「あやふや」を2回続けても習得にならない", () => {
