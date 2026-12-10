@@ -7307,7 +7307,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.151</span>
+        <span class="app-footer-version">バージョン 1.0.152</span>
         <span class="app-footer-note">
           ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
         </span>
@@ -7492,7 +7492,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.151";
+  const APP_REV = "1.0.152";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -21353,6 +21353,8 @@ function syncSendGuardHolds(guard) {
 // 応答は syncRequest が staleSyncError にして返すため、マージ・push・UI反映されない。
 function bumpSyncRequestGen() {
   syncState.requestGen += 1;
+  // 読み込み途中だったキーの切り替えは、ここで中断される。止めていた同期を解く（次の切り替えが必要なら立て直す）。
+  syncState.adoptInFlight = null;
   // このタブ自身が同期先を切り替える操作。次の送受信で今の同期先を覚え直す。
   if (typeof resetConnectedSyncTarget === "function") resetConnectedSyncTarget();
   // 旧キー向けに予約されていた通常送信・失敗リトライを、新しいキーへ持ち越さない。
@@ -24316,6 +24318,7 @@ async function connectV2NativeSync() {
 
 async function connectWordsnapSync(options = {}) {
   if (!elements.syncIdInput) return;
+  if (syncState.adoptInFlight) return; // 切り替え先を読み込む間は、端末のデータを別のキーと合流させない
   if (syncRequestRoute().isV2Native) return connectV2NativeSync(options);
   const id = cleanSyncId(elements.syncIdInput.value);
   if (!id) {
@@ -24448,6 +24451,7 @@ async function pushWordsnapState(options = {}) {
     : { expectedSyncId: syncState.connected ? "connected" : "" };
   if (!identity.expectedSyncId || !syncServerAvailable()) return;
   if (!syncState.connected && !options.force) return;
+  if (syncState.adoptInFlight) return; // 切り替え先を読み込む間は、前のキーのデータを送らない
   // 別のタブが同期先を変えていたら、この端末の内容をそこへ送らない（設計書 §4.4 の 4）。
   if (typeof syncTargetChangedElsewhere === "function" && syncTargetChangedElsewhere()) return;
   if (syncState.pushing) {
@@ -24555,6 +24559,8 @@ async function pullWordsnapState(options = {}) {
     return false;
   }
   if (syncState.pulling) return false;
+  // 切り替え先を読み込んでいる間は、端末のデータがまだ前のキーのもの。切り替え先と混ぜない。
+  if (syncState.adoptInFlight) return false;
   if (typeof syncTargetChangedElsewhere === "function" && syncTargetChangedElsewhere()) return false;
   if ((Number(syncState.checkedPersistInFlight) || 0) > 0) {
     // 保存待ちの間は合流しない（取り消しが合流分まで捨てるため）。保存後に取り直す。
@@ -25164,8 +25170,10 @@ function showSyncSwitchConfirm(foreignId, ownId) {
 async function issueNewSyncId() {
   // 新しい保管場所への保存に失敗したときも他端末と同じ場所へ戻れるよう、
   // 切り替え前のキーとリビジョンを退避してから発行処理を始める。
-  const oldId = syncRequestRoute().legacyId;
-  const oldRev = syncState.rev;
+  // キーの切り替えを読み込んでいる途中なら、読み込めていないそのキーではなく、切り替え前のキーを戻り先にする。
+  const adoptOrigin = syncState.adoptInFlight?.origin;
+  const oldId = adoptOrigin?.oldId || syncRequestRoute().legacyId;
+  const oldRev = adoptOrigin?.oldId ? adoptOrigin.oldRev : syncState.rev;
   let newId;
   try {
     newId = generateSyncId();
@@ -25244,7 +25252,18 @@ async function issueNewSyncId() {
 // 入口は2つ（URLの ?w= 確認バナー／設定のキー貼り付け欄）だが、どちらも必ずこの関数を通る。
 // 切り替え前にローカルへ単語があった場合のみ、取得完了後に「合流させるか」を本人に確認する
 // （合流を選んだときだけ mergeAppStates で合体して送信する）。
+// syncState.adoptInFlight は、切り替え先の GET を待つ間だけ入る。戻り先（切り替え前のキー・版）を持ち、
+// この間の同期（取得・送信・接続）を止める。待ちの途中でさらに別のキーへ切り替えたときは、
+// 最初の戻り先を引き継ぐ（読み込めていない途中のキーへ戻さない）。
 async function adoptForeignSyncId(newId) {
+  const startRoute = syncRequestRoute();
+  const origin = syncState.adoptInFlight?.origin || {
+    oldId: startRoute.legacyId,
+    oldRev: syncState.rev,
+    isV2: startRoute.isV2,
+    wasIdentityPending: confusionIdentityPending,
+  };
+  const { oldId, oldRev, wasIdentityPending } = origin;
   // 前回の確認バナー・合流オファーは、新しい切り替えの開始で無効になる
   if (elements.syncSwitchBanner) elements.syncSwitchBanner.hidden = true;
   hideSyncMergeOffer();
@@ -25256,7 +25275,7 @@ async function adoptForeignSyncId(newId) {
   // 進行中の旧キーへのGET/PUTを中断し、遅れて届く応答が新キーへ混ざるのを防ぐ
   bumpSyncRequestGen();
   // 識別は先に新しいキーへ変わるが、画面のデータ（appState）は GET が返るまで前の利用者のまま。
-  // その間（失敗したらそのまま）に作った問題の取り違えを新しい利用者の領域へ書かないよう止める。
+  // その間に作った問題の取り違えを新しい利用者の領域へ書かないよう止める。
   confusionIdentityPending = true;
   syncState.id = newId;
   syncState.rev = 0;
@@ -25281,8 +25300,12 @@ async function adoptForeignSyncId(newId) {
   }
   setSyncBusy(true);
   setSyncStatus("切り替え先のデータを読み込んでいます…");
+  let remote;
+  // 同期先を切り替える操作（bumpSyncRequestGen）が入ると解かれる。ここより前の bump より後に立てる。
+  syncState.adoptInFlight = { origin };
   try {
-    const remote = await syncRequest("GET");
+    remote = await syncRequest("GET");
+    syncState.adoptInFlight = null;
     syncState.rev = Number(remote.stateRev) || 0;
     syncState.connected = true;
     // applyingRemote 中の persist は再pushしない（切り替え先の内容をそのまま採用するため）
@@ -25309,8 +25332,46 @@ async function adoptForeignSyncId(newId) {
     }
   } catch (error) {
     if (isStaleSyncError(error)) return; // さらに新しいキー切替があった場合は静かに譲る
+    syncState.adoptInFlight = null;
     syncState.connected = false;
-    setSyncStatus(error.message || "切り替え先のデータを読み込めませんでした。", "error");
+    if (!oldId || origin.isV2 || remote) {
+      setSyncStatus(error.message || "切り替え先のデータを読み込めませんでした。", "error");
+      return;
+    }
+    // GET が失敗し、端末にはまだ切り替え前のデータがある。
+    if (syncTargetChangedElsewhere()) return;
+    try {
+      if (localStorage.getItem(SYNC_ID_KEY) !== newId) {
+        haltSyncForForeignTarget();
+        return;
+      }
+      localStorage.setItem(SYNC_ID_KEY, oldId);
+    } catch {
+      // 容量不足でも、開き直しに使われる切り替え先のキーは残さない。
+      try {
+        if (localStorage.getItem(SYNC_ID_KEY) === newId) localStorage.removeItem(SYNC_ID_KEY);
+      } catch { /* 保存領域が使えない場合は URL で元のキーを保持する。 */ }
+    }
+    bumpSyncRequestGen();
+    const restoredGen = syncState.requestGen;
+    syncState.id = oldId;
+    syncState.rev = oldRev;
+    confusionIdentityPending = wasIdentityPending;
+    applyEstablishedIdentityToUi("");
+    let message = "切り替え先を読み込めなかったので、元のキーに戻しました。";
+    // 初回採用の失敗などで元のキーも未確認なら、端末の単語をそこへ自動で合流させない。
+    if (!wasIdentityPending) {
+      try {
+        await connectWordsnapSync({ silent: true });
+      } catch {
+        // 再接続も元のキーを保存する。書き込めない場合は URL を復旧手段として案内する。
+        setSyncStatus(message + "元のキーを端末に保存できませんでした。個人リンクを保管してください。", "error");
+        return;
+      }
+      if (restoredGen !== syncState.requestGen) return;
+      message += syncState.connected ? "元のキーで同期を再開しました。" : "通信が戻ったら再接続してください。";
+    }
+    setSyncStatus(message, "error");
   } finally {
     setSyncBusy(false);
   }
@@ -34250,9 +34311,9 @@ function confusionPartnersFor(store, wordId) {
 // 識別が取れない（起動直後の未確定・取得に失敗）ときは null を返し、読み書きしない。
 // 個人キーの切り替え（adoptForeignSyncId）で、識別だけ先に変わり画面のデータがまだ前の利用者の
 // ままの間は true。この間は取り違えを読み書きしない（別の利用者の領域へ混ぜない）。
-// 外すのは、切り替え先のデータへ差し替えたとき（adoptForeignSyncId の成功）と、いまの識別の
-// サーバー内容で丸ごと置き換えたとき（forcePullReplace）。
-// 既知の制限（端末内の補助データなので許容）: 切り替えに失敗したまま再読み込みすると、前の利用者の
+// 切り替え先のデータへ差し替えたとき、元の識別へ戻したとき、または forcePullReplace で
+// いまの識別のサーバー内容に置き換えたときに、保留を解く。
+// 既知の制限（端末内の補助データなので許容）: 識別とデータがずれたまま再読み込みすると、前の利用者の
 // データが新しい識別のもとで開かれ、その間の記録は新しい識別の領域へ入る。また、V2から旧キーへの
 // 切り替えで保存に失敗して戻す処理の途中にも短い窓がある。どちらも最悪で「選択肢に紛らわしい語が
 // 1つ混ざる」だけで、学習データ（appState・同期）には影響しない。

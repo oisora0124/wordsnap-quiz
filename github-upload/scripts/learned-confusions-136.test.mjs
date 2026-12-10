@@ -701,7 +701,7 @@ test("個人キーの切り替えで識別だけ先に変わっている間は�
   assert.equal(l.storageKeys().length, 1, "切り替え完了後は新しい利用者の領域へ記録する");
 });
 
-test("配線: adoptForeignSyncId は識別を変える前に保留を立て、データを差し替えた後でだけ外す（失敗時は外さない）", () => {
+test("配線: adoptForeignSyncId は識別を変える前に保留を立て、切り替え先を採用したらデータ差し替え後に外す", () => {
   const body = extractFunction("adoptForeignSyncId");
   const raise = body.indexOf("confusionIdentityPending = true;");
   const change = body.indexOf("syncState.id = newId;");
@@ -709,8 +709,6 @@ test("配線: adoptForeignSyncId は識別を変える前に保留を立て、�
   const clear = body.indexOf("confusionIdentityPending = false;");
   assert.ok(raise >= 0 && raise < change, "識別を変える前に保留を立てる");
   assert.ok(replace >= 0 && clear > replace, "切り替え先のデータへ差し替えた後で外す");
-  const catchBlock = body.slice(body.indexOf("} catch (error) {"));
-  assert.doesNotMatch(catchBlock, /confusionIdentityPending = false/, "失敗したら保留のまま（前の利用者のデータが残るため）");
 });
 
 test("配線: 切り替えに失敗したあと「他の端末に合わせる」（forcePullReplace）で置き換えたら、記録を再開する", () => {
