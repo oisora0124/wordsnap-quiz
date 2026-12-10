@@ -7307,7 +7307,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.150</span>
+        <span class="app-footer-version">バージョン 1.0.151</span>
         <span class="app-footer-note">
           ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
         </span>
@@ -7492,7 +7492,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.150";
+  const APP_REV = "1.0.151";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -29753,6 +29753,9 @@ function learningLabel(word) {
   ) return "未着手";
   if (word.learning.status === "review") {
     if (due) return "復習中（今日の復習）";
+    if (word.learning.reviewAt === 0 && word.learning.lastSrsResult === "correct" && nextDate) {
+      return `復習中（次回 ${nextDate}）`;
+    }
     const remaining = Math.max(0, word.learning.reviewAt - appState.quizCounter);
     const short = remaining === 0 ? "出題待ち" : `あと${remaining}問`;
     return nextDate ? `復習中（${short}・次回 ${nextDate}）` : `復習中（${short}）`;
@@ -30324,6 +30327,8 @@ function eligibleReviewWords(words = quizSelectedDeckWords()) {
   return words.filter(
     (word) =>
       word.learning.status === "review" &&
+      !(word.learning.reviewAt === 0 && word.learning.lastSrsResult === "correct" &&
+        word.learning.nextReviewAt > now) &&
       (word.learning.reviewAt <= appState.quizCounter ||
         (word.learning.lastSrsResult !== "correct" &&
           word.learning.blockedUntil > 0 && word.learning.blockedUntil <= now)),
@@ -33728,7 +33733,12 @@ function availableQuizWords(scoped = quizSelectedDeckWords()) {
   if (unstartedMastered.length > 0) return unstartedMastered;
 
   // Avoid a dead end when every remaining word is waiting for review but no filler questions exist.
-  return scoped.filter((word) => word.learning.status === "review");
+  // 最後に答えてから最も時間が経った語から出す。登録順のままだと、翌日待ちの語しか
+  // 残っていないときに古い2語だけが交互に出続ける。
+  const waiting = scoped.filter((word) => word.learning.status === "review");
+  const answeredAt = (word) => Number(word.learning.srsUpdatedAt || 0);
+  const oldest = waiting.reduce((min, word) => Math.min(min, answeredAt(word)), Infinity);
+  return waiting.filter((word) => answeredAt(word) === oldest);
 }
 
 // 上位の候補をすべて試した場合だけ、次の優先グループへ進む。
@@ -33759,8 +33769,9 @@ function* quizCandidateOrder(scoped, lastAnswerId) {
   }
 }
 
-function scheduleReview(word) {
-  const delay = Math.random() < 0.5 ? 2 : 3;
+function scheduleReview(word, isCorrect) {
+  const roll = Math.random();
+  const delay = isCorrect ? 5 + Math.floor(roll * 4) : 2 + Math.floor(roll * 2);
   word.learning.status = "review";
   word.learning.firstAttempted = true;
   word.learning.reviewAt = appState.quizCounter + delay;
@@ -33874,7 +33885,6 @@ function applyLearningResult(word, isCorrect, srsDueAtStart = false, now = Date.
     Number.isFinite(answeredAt) && answeredAt > 0 ? Math.floor(answeredAt) : 0,
   );
   learning.srsUpdatedAt = now;
-  learning.lastSrsResult = isCorrect ? "correct" : "wrong";
   if (isCorrect) {
     learning.firstAttempted = true;
     if (learning.status === "mastered") {
@@ -33883,14 +33893,18 @@ function applyLearningResult(word, isCorrect, srsDueAtStart = false, now = Date.
       bumpStreak();
       learning.reviewAt = 0;
     } else if (slowCorrect) {
-      // 遅い正解＝「意味は出たが即答できない＝未定着」。習得へは進めず数問後に再確認する。
+      // 遅い正解は初回だけ数問後に再確認し、直前も正解なら翌日の日次復習に回す。
       // 連続正解を1で頭打ちにするので、遅い正解が続いても習得（2連続）には到達しない
       //（速い正解が入って初めて2連続＝習得になる）。SRS段階は前進させない（誤答のような降格もしない）。
       // nextReviewAt は必ず翌日へ送る。期限到来語(過去のnextReviewAt)のまま残すと、候補選定が
       // 期限到来語を最優先で返すため同じ語が即再出題されてしまう。翌日へ送って循環から外す。
+      if (learning.status === "review" && learning.lastSrsResult === "correct" && learning.correctStreak >= 1) {
+        learning.reviewAt = 0;
+      } else {
+        scheduleReview(word, isCorrect);
+      }
       learning.correctStreak = 1;
       learning.nextReviewAt = now + SRS_DAY_MS;
-      scheduleReview(word);
     } else {
       // 速い/通常の正解＝従来ロジック（2連続正解で習得）。
       // 初回の正解、または問題を作った時点で期限到来していた正解だけ段階を進める。
@@ -33907,7 +33921,7 @@ function applyLearningResult(word, isCorrect, srsDueAtStart = false, now = Date.
         if (promptMode === "flashcard") learning.masteryVerify = "flashcard";
       } else {
         // 1回目の正解：まだ習得とせず、数問後にもう一度出して連続正解を確認する
-        scheduleReview(word);
+        scheduleReview(word, isCorrect);
       }
     }
   } else {
@@ -33918,10 +33932,11 @@ function applyLearningResult(word, isCorrect, srsDueAtStart = false, now = Date.
     learning.srsStage = Math.max(0, currentStage - 2);
     learning.nextReviewAt = now + SRS_DAY_MS;
     learning.correctStreak = 0;
-    scheduleReview(word);
+    scheduleReview(word, isCorrect);
     // 不正解で習得自体を取り消したため、検証待ちマークも同時に不要になる。
     if (learning.masteryVerify === "flashcard") delete learning.masteryVerify;
   }
+  learning.lastSrsResult = isCorrect ? "correct" : "wrong";
   // 期限到来後の通常4択に正解した時点で、仮習得を本習得へ確定する。
   if (isCorrect && verifiesFlashcardMastery) delete learning.masteryVerify;
   // 呼び出し側（フィードバック表示）向けの読み取り専用情報。学習状態そのものは上で更新済み。
@@ -36366,7 +36381,9 @@ function gradeQuiz(choiceId, dontKnow = false, options = {}) {
   elements.quizFeedback.textContent = isCorrect
     ? word.learning.status === "mastered"
       ? "正解！2回連続正解で、この単語は習得済みになりました。"
-      : "正解！もう一度連続で正解すると習得済みになります（2〜3問後にまた出します）。"
+      : word.learning.reviewAt === 0
+        ? "正解！明日の復習でもう一度確認します。"
+        : "正解！5〜8問後にもう一度確認します。"
     : dontKnow
       ? `正解は${answerFeedback}です。2〜3問後にもう一度出します。`
       : `惜しい。正解は${answerFeedback}。2〜3問後にもう一度出します。`;
