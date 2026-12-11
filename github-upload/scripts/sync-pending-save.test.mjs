@@ -441,3 +441,223 @@ test("(j) 背面に回っているときは、保存後の再開をすぐ送る�
   await ctx.clock.advance(1000);
   assert.equal(ctx.puts.length, 1, "二重に送らない");
 });
+
+const FOREIGN = `ws_${"b".repeat(32)}`;
+
+function legacySwitchSandbox(id = LEGACY) {
+  const ctx = sandbox();
+  const requests = [];
+  const store = new Map([[ctx.SYNC_ID_KEY, id]]);
+  const states = new Map([
+    [LEGACY, copy(ctx.appState)],
+    [FOREIGN, { ...copy(ctx.appState), words: [{ term: "foreign" }] }],
+  ]);
+  ctx.syncState.id = id;
+  ctx.elements = { syncIdInput: { value: id }, syncSwitchBanner: {}, syncMergeBanner: {} };
+  ctx.window.location = new URL(`https://wordbank.example/?w=${id}`);
+  ctx.window.history = { replaceState: (_, __, url) => { ctx.window.location = url; } };
+  Object.assign(ctx, {
+    URL, LEARNING_SCHEMA_VERSION: 1,
+    localStorage: {
+      getItem: (k) => store.get(k) ?? null,
+      setItem: (k, v) => store.set(k, v),
+      removeItem: (k) => store.delete(k),
+    },
+    getActiveV2Credential: () => null, updateSyncKeySecurityWarning() {}, stopSyncPolling() {},
+    syncShouldCompress: () => false, stateSignature: JSON.stringify,
+    mergeAppStates: (local, remote) => {
+      const have = new Set(local.words.map((w) => w.term));
+      return { ...local, words: [...local.words, ...remote.words.filter((w) => !have.has(w.term))] };
+    },
+    applySyncIdentityUi: (identity) => { ctx.uiKey = identity.legacyId; },
+    async fetch(endpoint, options) {
+      const params = new URL(endpoint, ctx.window.location).searchParams;
+      const key = params.get("sync") ?? params.get("room");
+      const { method } = options;
+      const state = options.body && JSON.parse(options.body).state;
+      requests.push([method, key, state?.words.map((w) => w.term)]);
+      if (method === "GET" && ctx.failGet?.(key)) throw new Error("offline");
+      const data = method === "GET" ? { state: copy(states.get(key)) } : { ok: true };
+      return { ok: true, json: async () => ({ ...data, syncId: key, stateRev: 3 }) };
+    },
+  });
+  vm.runInContext([
+    html.slice(html.indexOf("\nfunction syncRequestRoute("), html.indexOf("\nfunction syncEndpoint(")),
+    "let pendingSyncMergeOffer = null, confusionIdentityPending = false;",
+    "let connectedSyncTarget = '', syncTargetHalted = false;",
+    ...[
+      "adoptForeignSyncId", "hideSyncMergeOffer", "showSyncMergeOffer", "connectWordsnapSync",
+      "legacySyncEndpoint", "v2SyncEndpoint", "syncRequest", "syncPutState", "buildSyncPayloadState",
+      "resetConnectedSyncTarget", "syncTargetChangedElsewhere", "haltSyncForForeignTarget", "syncSendGuardHolds", "syncHeaders",
+      "syncStateExceedsLimits", "validSyncGetResponse", "validSyncPutResponse", "staleSyncError", "isStaleSyncError",
+      "cleanSyncId", "rememberSyncIdInUrl", "applyEstablishedIdentityToUi", "applyLegacyIdentityToUi",
+    ].map(extractFunction),
+  ].join("\n"), ctx);
+  return { ctx, states, requests };
+}
+
+test("旧キーの切り替え先を取得できなければ元へ戻り、手動同期も元のキーだけに送受信する", async () => {
+  const { ctx, states, requests } = legacySwitchSandbox();
+  ctx.failGet = (key) => key === FOREIGN && requests.length === 1;
+  await ctx.adoptForeignSyncId(FOREIGN);
+  const rollbackStatus = ctx.status;
+  states.get(LEGACY).words.push({ term: "from-own-server" });
+  await ctx.pullWordsnapState();
+  assert.deepEqual(requests, [
+    ["GET", FOREIGN, undefined], ["GET", LEGACY, undefined],
+    ["GET", LEGACY, undefined], ["PUT", LEGACY, ["keep", "from-own-server"]],
+  ]);
+  assert.equal(ctx.syncState.id, LEGACY);
+  assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), LEGACY);
+  assert.equal(ctx.elements.syncIdInput.value, LEGACY);
+  assert.equal(ctx.window.location.searchParams.get("w"), LEGACY);
+  assert.equal(ctx.uiKey, LEGACY);
+  assert.equal(ctx.elements.syncSwitchBanner.hidden, true);
+  assert.equal(ctx.elements.syncMergeBanner.hidden, true);
+  assert.equal(vm.runInContext("confusionIdentityPending", ctx), false);
+  assert.match(rollbackStatus, /元のキーで同期を再開しました/);
+});
+
+test("旧キーの切り替えが成功したら、端末を置き換え、合流を選ぶまでは送信しない", async () => {
+  const { ctx, requests } = legacySwitchSandbox();
+  await ctx.adoptForeignSyncId(FOREIGN);
+  assert.deepEqual(requests, [["GET", FOREIGN, undefined]]);
+  assert.deepEqual(ctx.appState.words, [{ term: "foreign" }]);
+  assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), FOREIGN);
+  assert.equal(ctx.elements.syncMergeBanner.hidden, false);
+  const offer = vm.runInContext("pendingSyncMergeOffer", ctx);
+  assert.equal(offer.forId, FOREIGN);
+  assert.deepEqual(offer.snapshot.words, [{ term: "keep" }]);
+});
+
+test("元のキーの再接続にも失敗したら、元の版を保ち、切り替え先への再送予約を捨てる", async () => {
+  const { ctx, requests } = legacySwitchSandbox();
+  ctx.syncState.rev = 17;
+  ctx.failGet = (key) => {
+    if (key === FOREIGN) ctx.scheduleSyncRetry(ctx.syncState.requestGen, FOREIGN, 1);
+    return true;
+  };
+  await ctx.adoptForeignSyncId(FOREIGN);
+  assert.equal(ctx.syncState.rev, 17);
+  assert.equal(ctx.syncState.connected, false);
+  assert.equal(ctx.clock.pending.size, 0);
+  assert.deepEqual(requests, [["GET", FOREIGN, undefined], ["GET", LEGACY, undefined]]);
+  assert.match(ctx.status, /通信が戻ったら再接続してください/);
+});
+
+test("初回採用に失敗したらそのキーで保留し、次の切り替えも失敗したときは未確認のキーへ自動接続しない", async () => {
+  const { ctx, requests } = legacySwitchSandbox("");
+  ctx.failGet = () => true;
+  await ctx.adoptForeignSyncId(FOREIGN);
+  assert.equal(ctx.syncState.id, FOREIGN);
+  assert.equal(ctx.status, "offline");
+  assert.equal(vm.runInContext("confusionIdentityPending", ctx), true);
+  await ctx.adoptForeignSyncId(LEGACY);
+  assert.equal(ctx.syncState.id, FOREIGN);
+  assert.equal(vm.runInContext("confusionIdentityPending", ctx), true);
+  assert.deepEqual(requests, [["GET", FOREIGN, undefined], ["GET", LEGACY, undefined]]);
+});
+
+test("新しい世代に移った後で切り替え先の GET が失敗しても、元のキーへ巻き戻さない", async () => {
+  const { ctx, requests } = legacySwitchSandbox();
+  ctx.failGet = () => { ctx.bumpSyncRequestGen(); return true; };
+  await ctx.adoptForeignSyncId(FOREIGN);
+  assert.deepEqual(requests, [["GET", FOREIGN, undefined]]);
+  assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), FOREIGN);
+  assert.equal(vm.runInContext("confusionIdentityPending", ctx), true);
+});
+
+test("GET を待つ間に別タブが同期先を変更したら、復元処理からその部屋へ送らない", async () => {
+  for (const v2 of [true, false]) {
+    const { ctx, requests } = legacySwitchSandbox();
+    ctx.failGet = () => {
+      if (v2) ctx.getActiveV2Credential = () => ({ roomId: ROOM });
+      else ctx.localStorage.setItem(ctx.SYNC_ID_KEY, "another-legacy-key");
+      return true;
+    };
+    await ctx.adoptForeignSyncId(FOREIGN);
+    await ctx.pullWordsnapState();
+    assert.deepEqual(requests, [["GET", FOREIGN, undefined]]);
+    assert.equal(vm.runInContext("syncTargetHalted", ctx), true);
+    if (!v2) assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), "another-legacy-key");
+  }
+});
+
+test("元のキーを書き戻す容量が足りない場合も、保存領域から切り替え先を除き、URL を元に戻す", async () => {
+  const { ctx, requests } = legacySwitchSandbox();
+  ctx.failGet = () => {
+    ctx.localStorage.setItem = () => { throw new Error("quota"); };
+    return true;
+  };
+  await ctx.adoptForeignSyncId(FOREIGN);
+  assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), null);
+  assert.equal(ctx.window.location.searchParams.get("w"), LEGACY);
+  assert.match(ctx.status, /個人リンクを保管してください/);
+  assert.deepEqual(requests, [["GET", FOREIGN, undefined]]);
+});
+
+test("旧キーも残る V2 移行済み端末では、旧方式用の再接続を実行しない", async () => {
+  const { ctx, requests } = legacySwitchSandbox();
+  ctx.getActiveV2Credential = () => ({ roomId: ROOM });
+  ctx.failGet = () => true;
+  await ctx.adoptForeignSyncId(FOREIGN);
+  assert.deepEqual(requests, [["GET", ROOM, undefined]]);
+  assert.equal(ctx.status, "offline");
+});
+
+test("切り替え先の GET を待つ間は同期を止め、失敗して戻ったあとも切り替え先のデータを元のキーへ送らない", async () => {
+  const { ctx, requests } = legacySwitchSandbox();
+  ctx.failGet = () => false;
+  const realFetch = ctx.fetch;
+  let failForeign;
+  ctx.fetch = (endpoint, options) => requests.length === 0
+    ? new Promise((_, reject) => { requests.push(["GET", FOREIGN, undefined]); failForeign = () => reject(new Error("offline")); })
+    : realFetch(endpoint, options);
+  const adopting = ctx.adoptForeignSyncId(FOREIGN);
+  await Promise.resolve();
+  // 待ちの間の手動同期（バッジ）・送信・接続は、どれも通信しない。
+  assert.equal(await ctx.pullWordsnapState(), false);
+  await ctx.pushWordsnapState({ force: true });
+  await ctx.connectWordsnapSync({ silent: true });
+  assert.equal(requests.length, 1);
+  failForeign();
+  await adopting;
+  assert.equal(ctx.syncState.adoptInFlight, null);
+  assert.equal(ctx.syncState.id, LEGACY);
+  assert.deepEqual(ctx.appState.words.map((w) => w.term), ["keep"]);
+  assert.ok(requests.every(([method, key]) => method === "GET" || key === LEGACY));
+});
+
+test("待ちの途中でさらに別のキーへ切り替えて失敗したら、読み込めていない途中のキーではなく最初のキーへ戻る", async () => {
+  const { ctx, requests } = legacySwitchSandbox();
+  const THIRD = "third-key-00000000000000000000";
+  ctx.failGet = (key) => key !== LEGACY;
+  const first = ctx.adoptForeignSyncId(FOREIGN);
+  await ctx.adoptForeignSyncId(THIRD);
+  await first;
+  assert.equal(ctx.syncState.adoptInFlight, null);
+  assert.equal(ctx.syncState.id, LEGACY);
+  assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), LEGACY);
+  assert.ok(requests.every(([method]) => method === "GET"));
+});
+
+test("切り替えの読み込み中に新しいキーの発行が失敗したら、読み込めていないキーではなく切り替え前のキーへ戻る", async () => {
+  const { ctx, requests } = legacySwitchSandbox();
+  const NEW = "new-key-0000000000000000000000";
+  vm.runInContext(extractFunction("issueNewSyncId"), ctx);
+  Object.assign(ctx, { generateSyncId: () => NEW, startSyncPolling() {}, updateSyncBadge() {} });
+  const realFetch = ctx.fetch;
+  // 切り替え先の GET は返らないまま。新しいキーへの PUT は失敗させる。
+  ctx.fetch = (endpoint, options) => {
+    if (options.method === "PUT") { requests.push(["PUT", NEW]); return Promise.reject(new Error("offline")); }
+    if (!String(endpoint).includes(FOREIGN)) return realFetch(endpoint, options);
+    requests.push(["GET", FOREIGN]);
+    return requests.length === 1 ? new Promise(() => {}) : Promise.reject(new Error("offline"));
+  };
+  ctx.adoptForeignSyncId(FOREIGN);
+  await Promise.resolve();
+  await ctx.issueNewSyncId();
+  assert.equal(ctx.syncState.adoptInFlight, null);
+  assert.equal(ctx.syncState.id, LEGACY);
+  assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), LEGACY);
+});
