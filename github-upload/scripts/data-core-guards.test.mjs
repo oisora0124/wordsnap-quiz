@@ -160,6 +160,7 @@ const COMMON = [
   extractFunction("mergeWord"),
   extractFunction("consolidateSameNameDecks"),
   extractFunction("deletionBlocksMove"),
+  extractFunction("undoSignature"),
 ];
 
 // ============================================================================
@@ -203,7 +204,6 @@ function undoSandbox() {
     "function syncRequestRoute() { return { expectedSyncId: __target }; }",
     extractFunction("currentUndoTarget"),
     extractFunction("snapshotState"),
-    extractFunction("undoSignature"),
     extractFunction("offerUndo"),
     extractFunction("clearUndo"),
     "let undoInFlight = false;",
@@ -778,13 +778,13 @@ test("JSON読み込み（確定）: 置換前の墓標を引き継ぎ、戻し�
     words: [W("k", "kept", "残る", "d1"), W("g", "gone", "消える", "d1")],
     decks: [{ id: "d1", name: "A", updatedAt: 0 }],
     deletions: { "d1 old": NOW - 1000, "d1 apple": NOW }, // apple は削除済み（バックアップには入っている）
-    trash: [],
+    trash: [{ id: "trash-1", word: W("c", "cat", "猫", "d1"), deletedAt: NOW - 1000 }],
   };
   const imported = {
     words: [W("k", "kept", "残る", "d1"), W("p", "apple", "りんご", "d1")],
     decks: [{ id: "d1", name: "A", updatedAt: 0 }],
     deletions: { "d1 stale": NOW - 5000 },
-    trash: [],
+    trash: [{ id: "trash-1", word: W("d", "dog", "犬", "d1"), deletedAt: NOW - 2000 }],
   };
   const pieces = [
     ...COMMON,
@@ -798,8 +798,8 @@ test("JSON読み込み（確定）: 置換前の墓標を引き継ぎ、戻し�
     "function setStatus(m) { __status.push(m); }",
     "function saveState() { __saved += 1; }",
     // 1.0.121: 置き換えは保存を確かめ（persistAppStateChecked）、ゴミ箱を引き継ぐ（mergeTrashEntries）
-    "async function persistAppStateChecked() { __saved += 1; return true; }",
-    "function mergeTrashEntries(sources) { return sources.flat(); }",
+    "async function persistAppStateChecked() { appState.trash = sanitizeTrash(appState.trash, Date.now()); __saved += 1; return true; }",
+    extractFunction("mergeTrashEntries"),
     "function clearUndo() {}",
     "function renderAll() {}",
     "function offerUndo() { __undo += 1; }",
@@ -833,7 +833,9 @@ test("JSON読み込み（確定）: 置換前の墓標を引き継ぎ、戻し�
     assert.ok(st.deletions["d1 gone"] >= Date.now() - 5000, "消えた語の墓標は今の時刻");
     assert.equal(st.deletions["d1 gone"] >= NOW, true);
     assert.equal(j.saved(), 1);
-    assert.equal(j.undo(), 1);
+    assert.deepEqual(Array.from(st.trash, (entry) => entry.word.term), ["cat", "dog"]);
+    assert.equal(new Set(st.trash.map((entry) => entry.id)).size, 2);
+    assert.equal(j.undo(), 1, "保存時にゴミ箱内の重複IDを振り直しても取り消せる");
     assert.equal(j.hidden(), 1);
     assert.equal(j.button.disabled, false, "処理後は押せる状態に戻す");
   });
@@ -1593,10 +1595,11 @@ test("JSON の置き換え読み込み: ゴミ箱を引き継ぎ、保存を確�
   const body = html.slice(start, html.indexOf("\n});\n", start));
   assert.match(body, /const previousTrash = appState\.trash \|\| \[\];/);
   assert.match(body, /appState\.trash = mergeTrashEntries\(\[appState\.trash \|\| \[\], previousTrash\], remapDeck\);/, "置換前のゴミ箱を墓標と同じ対応表で引き継ぐ");
-  const awaitAt = body.indexOf("await persistAppStateChecked()");
-  assert.ok(awaitAt > 0, "保存を確かめる");
+  const saveAt = body.indexOf("const saving = persistAppStateChecked();");
+  const awaitAt = body.indexOf("await saving;");
+  assert.ok(saveAt > 0 && awaitAt > saveAt, "保存を確かめる");
   assert.match(body.slice(awaitAt), /if \(!persisted\) \{\s*appState = before;[\s\S]*?読み込みを取り消しました/, "失敗したら置き換え前へ返す");
-  assert.match(body.slice(awaitAt), /clearUndo\(\);\s*renderAll\(\);\s*offerUndo\(snapshot\);/, "保存できてから取り消しを差し替える");
+  assert.match(body.slice(awaitAt), /clearUndo\(\);\s*renderAll\(\);[\s\S]*?offerUndo\(snapshot\);/, "保存できてから取り消しを差し替える");
   assert.equal(body.includes("saveState();"), false, "投げっぱなしの保存は使わない");
   const share = extractFunction("deckSharePayload");
   assert.match(share, /const canon = canonicalDeckIdMapper\(appState\.decks\);[\s\S]*?\.filter\(\(word\) => canon\(word\.deckId\) === canon\(deckId\)\)/);

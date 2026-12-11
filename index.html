@@ -7307,7 +7307,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.152</span>
+        <span class="app-footer-version">バージョン 1.0.153</span>
         <span class="app-footer-note">
           ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
         </span>
@@ -7492,7 +7492,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.152";
+  const APP_REV = "1.0.153";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -39753,7 +39753,10 @@ elements.importConfirmButton?.addEventListener("click", async () => {
     // 端末への保存が済んだことを確かめてから成功と伝える（共有単語帳の追加・元に戻すと同じ）。
     // 従来は投げっぱなしの保存で「読み込みました」と出し、保存できない端末では再読込で置き換え前に
     // 戻るのに、墓標つきの置き換え後の状態だけがサーバーへ送られていた。失敗したら置き換え前へ返す。
-    const persisted = await persistAppStateChecked();
+    const saving = persistAppStateChecked();
+    // 保存開始時のゴミ箱の正規化後に指紋を取り、その後の編集や採点を検出する。
+    const afterSignature = undoSignature(appState);
+    const persisted = await saving;
     if (!persisted) {
       appState = before;
       invalidatePersonalFactorCache();
@@ -39766,14 +39769,19 @@ elements.importConfirmButton?.addEventListener("click", async () => {
     currentQuiz = null;
     clearUndo();
     renderAll();
-    offerUndo(snapshot);
+    const canUndo = undoSignature(appState) === afterSignature;
+    if (canUndo) offerUndo(snapshot);
     trackUsage("json-import");
     if (importedCredential && !getActiveV2Credential()) {
       showImportedV2CredentialConfirm(importedCredential);
       setStatus("JSONデータを読み込みました。引き継ぎコードで接続するか確認してください。");
     } else {
       hideImportConfirmBar();
-      setStatus("JSONデータを読み込みました。「元に戻す」で取り消せます。");
+      setStatus(
+        canUndo
+          ? "JSONデータを読み込みました。「元に戻す」で取り消せます。"
+          : "JSONデータを読み込みました。保存中に内容が変わったため、「元に戻す」は使えません。",
+      );
     }
   } finally {
     importConfirmBusy = false;
