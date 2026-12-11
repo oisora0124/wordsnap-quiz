@@ -371,6 +371,34 @@ test("オフラインでは、個人キー付きURLでもキャッシュ済み�
   assert.equal(response.tag, "network", "キャッシュ済みの本体が返っていない");
 });
 
+test("robots.txt を開いても、次のオフライン起動では本体を返す", async () => {
+  let online = true;
+  const robotsUrl = `${ORIGIN}/robots.txt`;
+  const sw = loadServiceWorker({
+    fetchImpl: async (_req, url) => {
+      if (!online) throw new TypeError("offline");
+      return new FakeResponse({ url, tag: url === robotsUrl ? "robots" : "app" });
+    },
+  });
+  await dispatchFetch(sw, new FakeRequest(SCOPE, { mode: "navigate" }));
+  const writes = sw.caches.allPutKeys();
+  const robots = await dispatchFetch(sw, new FakeRequest(robotsUrl, { mode: "navigate" }));
+  assert.equal(robots.response.tag, "robots");
+  online = false;
+  const { response } = await dispatchFetch(sw, new FakeRequest(SCOPE, { mode: "navigate" }));
+  assert.equal(response.tag, "app", "robots.txt がオフライン起動用の本体を上書きしている");
+  assert.deepEqual(sw.caches.allPutKeys(), writes, "robots.txt はキャッシュに保存しない");
+});
+
+test("個人キー付きの index.html も scope のルートへ保存する", async () => {
+  const sw = loadServiceWorker();
+  const url = `${SCOPE}index.html?w=wk_secret`;
+  await dispatchFetch(sw, new FakeRequest(url, { mode: "navigate" }));
+  assert.deepEqual(sw.caches.allPutKeys(), [SCOPE]);
+  const cached = await sw.caches.match(SCOPE);
+  assert.equal(cached.url, url);
+});
+
 test("オフライン復帰は、キャッシュ側にクエリが付いていても効く（ignoreSearch）", async () => {
   // 上のテストだけだと、末尾の caches.match("./") のフォールバックに救われて
   // ignoreSearch を外しても通ってしまう（変異テストで判明）。

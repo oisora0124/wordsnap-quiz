@@ -390,6 +390,64 @@ test("共有単語帳の追加: 端末に保存できなかったら、追加し
   assert.equal(d.cleared(), 0, "直前の取り消しを消さない");
 });
 
+function jsonImportSandbox() {
+  const body = extractHandlerBody('elements.importConfirmButton?.addEventListener("click", async () => {');
+  let release;
+  const persistence = new Promise((resolve) => { release = resolve; });
+  const pieces = [
+    "let appState = { words: [{ term: 'old' }], decks: [], deletions: {}, trash: [] };",
+    "const pendingImport = { words: [{ term: 'apple', stats: { correct: 0, wrong: 0 } }], decks: [], deletions: {}, trash: [] };",
+    "const pendingImportV2Credential = null; const importConfirmMode = 'replace';",
+    "let importConfirmBusy = false; let currentQuiz = null;",
+    "const elements = { importConfirmButton: { disabled: false, dataset: {} } };",
+    extractFunction("snapshotState"),
+    "function normalizeState(state) { return state; }",
+    "function consolidateSameNameDecks(state) { return state; }",
+    "function invalidatePersonalFactorCache() {}",
+    "function buildDeckIdRemap() { return (id) => id; }",
+    "function deletionKeyForWord(word) { return word.term; }",
+    "function reviveAgainstDeletion() {}",
+    "function mergeTrashEntries(sources) { return sources.flat(); }",
+    "function undoSignature(state) { return JSON.stringify(state.words); }",
+    "let __status; let __undo;",
+    "function setStatus(message) { __status = message; }",
+    "function clearUndo() { __undo = undefined; }",
+    "function offerUndo(snapshot) { __undo = snapshot; }",
+    "function renderAll() {}",
+    "function trackUsage() {}",
+    "function hideImportConfirmBar() {}",
+    `const handler = async () => ${body};`,
+    "globalThis.__j = { run: handler, state: () => appState, status: () => __status, undo: () => __undo };",
+  ];
+  const sandbox = { persistAppStateChecked: () => persistence };
+  new Script(pieces.join("\n\n"), { filename: "import-library-json.js" }).runInNewContext(sandbox);
+  return { ...sandbox.__j, finishSave: () => release(true) };
+}
+
+test("JSON読み込み: 保存を待つ間に内容が変わらなければ、取り消しを出して案内する", async () => {
+  const j = jsonImportSandbox();
+  const pending = j.run();
+  assert.equal(j.state().words[0].term, "apple");
+  assert.equal(j.undo(), undefined);
+  j.finishSave();
+  await pending;
+  assert.equal(j.undo()?.words[0].term, "old");
+  assert.equal(j.status(), "JSONデータを読み込みました。「元に戻す」で取り消せます。");
+});
+
+test("JSON読み込み: 保存を待つ間に採点したら、取り消しを出さずに案内する", async () => {
+  const j = jsonImportSandbox();
+  const pending = j.run();
+  j.state().words[0].stats.correct += 1;
+  j.finishSave();
+  await pending;
+  assert.equal(j.state().words[0].stats.correct, 1);
+  assert.deepEqual(
+    { undo: j.undo(), status: j.status() },
+    { undo: undefined, status: "JSONデータを読み込みました。保存中に内容が変わったため、「元に戻す」は使えません。" },
+  );
+});
+
 // ============================================================================
 // 5. 採点後の一覧
 // ============================================================================
