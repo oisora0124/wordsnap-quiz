@@ -7307,7 +7307,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.153</span>
+        <span class="app-footer-version">バージョン 1.0.154</span>
         <span class="app-footer-note">
           ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
         </span>
@@ -7492,7 +7492,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.153";
+  const APP_REV = "1.0.154";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -21510,6 +21510,8 @@ async function syncRequest(method, body = null, requestOptions = {}) {
     // ここで採用しておかないと、自分の古いキーで相手の新しいキーを上書きしうる。
     if (response.status === 409 && aiSecretsAdoptable) {
       await adoptAiSecretsFromState(data?.state, expectedSyncId);
+      // 待つ間に同期先が切り替わったら、この 409 の内容を新しい同期先へ合流させない。
+      if (gen !== syncState.requestGen) throw staleSyncError();
     }
     const error = new Error(data.error || "同期サーバーへ接続できませんでした。");
     error.status = response.status;
@@ -24547,7 +24549,7 @@ async function pushWordsnapState(options = {}) {
   }
 }
 
-// 戻り値: 取り込みで状態が変わったか（変わった場合は内部で push まで済ませている）
+// 戻り値: 取り込みで状態が変わったか（送る必要があれば、内部で push まで済ませている）
 async function pullWordsnapState(options = {}) {
   const identity = syncRequestRoute();
   if (!identity.expectedSyncId) {
@@ -24585,19 +24587,33 @@ async function pullWordsnapState(options = {}) {
       return false;
     }
     const remoteRev = Number(remote.stateRev) || 0;
-    // サーバーが state を返してきた（＝未変更ではない）なら、rev が上がった時だけでなく
-    // 下がった時（D1のバックアップ復元・rev再採番など）も取り込む。remoteRev===syncState.rev の
-    // ときはサーバーが notModified で state:null を返すため、ここは false になる。
-    const changed = remote.state && (remoteRev !== syncState.rev || !options.silent)
-      ? applyMergedRemoteState(remote.state)
-      : false;
+    let changed = false;
+    let needsPush = !options.silent && !remote.state;
+    if (!options.silent && remote.state) {
+      // 手動同期では端末に変化がなくても、サーバーに足りない変更があれば送る。
+      const beforeSignature = stateSignature(appState);
+      const normalizedRemote = normalizeState(remote.state);
+      const merged = mergeAppStates(normalizeState(appState), normalizedRemote, { normalized: true });
+      const mergedSignature = stateSignature(merged);
+      needsPush = mergedSignature !== stateSignature(normalizedRemote);
+      changed = applyMergedRemoteState(remote.state, { merged, beforeSignature, mergedSignature });
+    } else if (remote.state && remoteRev !== syncState.rev) {
+      // 定期取得では rev の巻き戻りも取り込み、端末の状態が変わったときだけ送る。
+      changed = applyMergedRemoteState(remote.state);
+      needsPush = changed;
+    }
     // サーバーの revision を正として採用する（巻き戻りにも追従できるよう Math.max にしない）。
     // 未変更応答なら remoteRev は現在値と同じなので影響はない。
     syncState.rev = remoteRev;
     syncState.connected = true;
-    if (changed) {
+    if (!options.silent && typeof confusionIdentityPending !== "undefined" && confusionIdentityPending) {
+      setSyncStatus("サーバーから読み込みましたが、この端末の変更はまだ送っていません。");
+    } else if (needsPush) {
+      if (!options.silent) {
+        window.clearTimeout(syncState.pushTimer);
+        syncState.pushTimer = 0;
+      }
       await pushWordsnapState({ force: true });
-      setSyncStatus("✓ サーバーから読み込みました", "live");
     } else if (!options.silent) {
       setSyncStatus("✓ サーバーに保存済み（最新です）", "live");
     }
@@ -25211,6 +25227,7 @@ async function issueNewSyncId() {
     // 成否は connected で判断する（成功時にだけ true が立つ）。
     await pushWordsnapState({ force: true });
     if (syncState.connected) {
+      confusionIdentityPending = false; // 端末のデータを新しいキーの持ち物として保存できた
       startSyncPolling();
       setSyncStatus(
         `✓ 新しい個人キーを発行しました（${appState.words.length}語を引き継ぎ）。` +

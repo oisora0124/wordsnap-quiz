@@ -477,8 +477,12 @@ function legacySwitchSandbox(id = LEGACY) {
       const state = options.body && JSON.parse(options.body).state;
       requests.push([method, key, state?.words.map((w) => w.term)]);
       if (method === "GET" && ctx.failGet?.(key)) throw new Error("offline");
+      if (method === "PUT") {
+        if (ctx.failPut) throw new Error("offline");
+        states.set(key, state);
+      }
       const data = method === "GET" ? { state: copy(states.get(key)) } : { ok: true };
-      return { ok: true, json: async () => ({ ...data, syncId: key, stateRev: 3 }) };
+      return { ok: true, json: async () => ({ ...data, syncId: key, stateRev: states.get(key) ? 3 : 0 }) };
     },
   });
   vm.runInContext([
@@ -496,11 +500,85 @@ function legacySwitchSandbox(id = LEGACY) {
   return { ctx, states, requests };
 }
 
+for (const failManualPut of [false, true]) {
+  test(`★の送信が3回失敗した後の手動同期は1回送り、${failManualPut ? "エラー" : "保存成功"}を表示する`, async () => {
+    const { ctx, states, requests } = legacySwitchSandbox();
+    ctx.appState.words[0].favorite = true;
+    ctx.failPut = true;
+    ctx.scheduleSyncPush();
+    await ctx.clock.advance(5000);
+    assert.deepEqual(requests.map(([method]) => method), ["PUT", "PUT", "PUT"]);
+    assert.equal(ctx.clock.pending.size, 0);
+
+    ctx.failPut = failManualPut;
+    await ctx.pullWordsnapState();
+    assert.deepEqual(requests.slice(3).map(([method]) => method), ["GET", "PUT"]);
+    assert.equal(ctx.status, failManualPut ? "offline" : "✓ サーバーに保存しました");
+    if (!failManualPut) assert.equal(states.get(LEGACY).words[0].favorite, true);
+  });
+}
+
+test("開き直した直後の手動同期でも、サーバーにない変更を送る（state が空の場合も含む）", async () => {
+  for (const empty of [false, true]) {
+    const { ctx, states, requests } = legacySwitchSandbox();
+    if (empty) states.set(LEGACY, null);
+    ctx.appState.words[0].favorite = true;
+    assert.equal(ctx.syncState.dirtyGen, 0);
+    assert.equal(ctx.syncState.syncedGen, 0);
+    await ctx.pullWordsnapState();
+    assert.deepEqual(requests.map(([method]) => method), ["GET", "PUT"]);
+    assert.equal(states.get(LEGACY).words[0].favorite, true);
+  }
+});
+
+test("手動同期でサーバーの変更を取り込んだ後の PUT 失敗もエラーのままにする", async () => {
+  const { ctx, states, requests } = legacySwitchSandbox();
+  states.get(LEGACY).words.push({ term: "remote" });
+  ctx.appState.words[0].favorite = true;
+  ctx.failPut = true;
+  assert.equal(await ctx.pullWordsnapState(), true);
+  assert.deepEqual(requests.at(-1), ["PUT", LEGACY, ["keep", "remote"]]);
+  assert.equal(ctx.status, "offline");
+});
+
+test("未送信がなければ手動同期は GET だけで最新と表示する", async () => {
+  const { ctx, requests } = legacySwitchSandbox();
+  await ctx.pullWordsnapState();
+  assert.deepEqual(requests, [["GET", LEGACY, undefined]]);
+  assert.equal(ctx.status, "✓ サーバーに保存済み（最新です）");
+});
+
+test("silent の取得では端末だけにある変更を送らない", async () => {
+  const { ctx, requests } = legacySwitchSandbox();
+  ctx.syncState.rev = 2;
+  ctx.appState.words[0].favorite = true;
+  await ctx.pullWordsnapState({ silent: true });
+  assert.deepEqual(requests, [["GET", LEGACY, undefined]]);
+});
+
+test("編集直後の手動同期は、予約済みの PUT と二重に送らない", async () => {
+  const { ctx, requests } = legacySwitchSandbox();
+  ctx.appState.words[0].favorite = true;
+  ctx.scheduleSyncPush();
+  await ctx.pullWordsnapState();
+  await ctx.clock.advance(5000);
+  assert.deepEqual(requests.map(([method]) => method), ["GET", "PUT"]);
+});
+
+test("端末データの持ち主が未確認なら手動同期で別のキーへ送らず、未送信と表示する", async () => {
+  const { ctx, requests } = legacySwitchSandbox(FOREIGN);
+  vm.runInContext("confusionIdentityPending = true", ctx);
+  await ctx.pullWordsnapState();
+  assert.deepEqual(requests, [["GET", FOREIGN, undefined]]);
+  assert.equal(ctx.status, "サーバーから読み込みましたが、この端末の変更はまだ送っていません。");
+});
+
 test("旧キーの切り替え先を取得できなければ元へ戻り、手動同期も元のキーだけに送受信する", async () => {
   const { ctx, states, requests } = legacySwitchSandbox();
   ctx.failGet = (key) => key === FOREIGN && requests.length === 1;
   await ctx.adoptForeignSyncId(FOREIGN);
   const rollbackStatus = ctx.status;
+  ctx.appState.words[0].favorite = true;
   states.get(LEGACY).words.push({ term: "from-own-server" });
   await ctx.pullWordsnapState();
   assert.deepEqual(requests, [
@@ -660,4 +738,32 @@ test("切り替えの読み込み中に新しいキーの発行が失敗した�
   assert.equal(ctx.syncState.adoptInFlight, null);
   assert.equal(ctx.syncState.id, LEGACY);
   assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), LEGACY);
+});
+
+test("409 の応答を処理している間に同期先が切り替わったら、合流も再送もしない", async () => {
+  const { ctx, requests } = legacySwitchSandbox();
+  ctx.fetch = async (endpoint, { method }) => {
+    requests.push([method]);
+    return { ok: false, status: 409, json: async () => ({ syncId: LEGACY, stateRev: 9, state: { ...copy(ctx.appState), words: [{ term: "other-device" }] } }) };
+  };
+  // AIキーの封筒を処理している間に、別の同期先へ切り替わった
+  ctx.adoptAiSecretsFromState = async () => { ctx.bumpSyncRequestGen(); ctx.syncState.id = FOREIGN; };
+  await ctx.pushWordsnapState({ force: true });
+  assert.equal(requests.length, 1);
+  assert.deepEqual(ctx.appState.words.map((w) => w.term), ["keep"]);
+});
+
+test("初回採用に失敗したあと新しいキーを発行できたら、手動同期でまた送れるようになる", async () => {
+  const { ctx, states, requests } = legacySwitchSandbox("");
+  const NEW = "new-key-0000000000000000000000";
+  vm.runInContext(extractFunction("issueNewSyncId"), ctx);
+  Object.assign(ctx, { generateSyncId: () => NEW, startSyncPolling() {}, updateSyncBadge() {} });
+  ctx.failGet = (key) => key === FOREIGN;
+  await ctx.adoptForeignSyncId(FOREIGN);
+  assert.equal(vm.runInContext("confusionIdentityPending", ctx), true);
+  await ctx.issueNewSyncId();
+  ctx.appState.words[0].favorite = true;
+  await ctx.pullWordsnapState();
+  assert.deepEqual(requests.at(-1).slice(0, 2), ["PUT", NEW]);
+  assert.equal(states.get(NEW).words[0].favorite, true);
 });
