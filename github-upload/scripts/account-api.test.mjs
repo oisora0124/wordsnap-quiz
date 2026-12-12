@@ -271,7 +271,7 @@ const ALL_OPS = [
 
 // ---- フラグと鍵 ----
 
-test("ACCOUNTS_ENABLED 未設定・ACCOUNT_KEK 未設定／壊れた値では、全 op が 503 で DB に触れない", async () => {
+test("フラグ OFF・KEK 不備・DB 未設定では、全 op が accounts-disabled の 503 を返し DB に触れない", async () => {
   const db = createTestDatabase();
   try {
     for (const overrides of [
@@ -281,12 +281,14 @@ test("ACCOUNTS_ENABLED 未設定・ACCOUNT_KEK 未設定／壊れた値では、
       { ACCOUNT_KEK: "not json" },
       { ACCOUNT_KEK: JSON.stringify([{ kid: "k1", secret: "short" }]) },
       { ACCOUNT_KEK: "[]" },
+      { DB: undefined },
     ]) {
       const env = makeEnv(db, overrides);
       for (const op of ALL_OPS) {
         const before = db.log.length;
         const res = await call(env, op);
         assert.equal(res.status, 503, `${JSON.stringify(overrides)} ${op}`);
+        assert.deepEqual(res.data, { error: "accounts unavailable", code: "accounts-disabled" }, op);
         assert.equal(db.log.length, before, `${op}: 503 の前に SQL を流している`);
       }
       assert.equal((await call(env, "rooms", {}, { method: "GET" })).status, 503, "GET も 503");
@@ -791,7 +793,9 @@ test("KEK ローテーション: 新鍵を先頭に足すと開けたときに�
     // 旧鍵を先に外すと開けない。封筒は消さず 503（KEK を戻せば開ける）
     const envOnly2 = makeEnv(db, { ACCOUNT_KEK: JSON.stringify([KEK2]) });
     const t0 = (await signIn(envOnly2, auth)).data.token;
-    assert.equal((await call(envOnly2, "recover-room", { roomId: room.roomId }, { token: t0 })).status, 503);
+    assert.deepEqual(await call(envOnly2, "recover-room", { roomId: room.roomId }, { token: t0 }), {
+      status: 503, data: { error: "accounts unavailable", code: "accounts-disabled" },
+    });
     assert.equal(kid(), "k1");
 
     const env2 = makeEnv(db, { ACCOUNT_KEK: JSON.stringify([KEK2, KEK1]) });
@@ -937,7 +941,9 @@ test("recover-room は fail-closed: rate_limits が読めないと 503。一覧�
     const { token } = await signUp(env);
     assert.equal((await call(env, "link-room", room, { token })).status, 200);
     db.db.exec("DROP TABLE rate_limits");
-    assert.equal((await call(env, "recover-room", { roomId: room.roomId }, { token })).status, 503);
+    assert.deepEqual(await call(env, "recover-room", { roomId: room.roomId }, { token }), {
+      status: 503, data: { error: "accounts unavailable" },
+    });
     assert.equal((await call(env, "rooms", {}, { token })).status, 200);
     assert.equal((await call(env, "login-options")).status, 200);
   } finally {
@@ -1040,7 +1046,9 @@ test("recover-room は rate_limits への書き込みだけが失敗しても 50
       CREATE TRIGGER block_rl_insert BEFORE INSERT ON rate_limits BEGIN SELECT RAISE(ABORT, 'blocked'); END;
       CREATE TRIGGER block_rl_update BEFORE UPDATE ON rate_limits BEGIN SELECT RAISE(ABORT, 'blocked'); END;
     `);
-    assert.equal((await call(env, "recover-room", { roomId: room.roomId }, { token })).status, 503);
+    assert.deepEqual(await call(env, "recover-room", { roomId: room.roomId }, { token }), {
+      status: 503, data: { error: "accounts unavailable" },
+    });
     assert.equal((await call(env, "rooms", {}, { token })).status, 200, "fail-open の op は動く");
   } finally {
     db.close();

@@ -7307,7 +7307,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.154</span>
+        <span class="app-footer-version">バージョン 1.0.155</span>
         <span class="app-footer-note">
           ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
         </span>
@@ -7492,7 +7492,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.154";
+  const APP_REV = "1.0.155";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -22996,7 +22996,8 @@ async function accountApi(op, body = {}, token = "") {
   }
   const data = await readJsonResponse(response);
   if (response.status === 503) {
-    // フラグ OFF・KEK 不備。「守られている」と誤認させないよう、控え済みの記録を即座に無効にする。
+    if (data?.code !== "accounts-disabled") throw passkeyError("temporary", 503);
+    // 復旧できない状態で「控え済み」と表示しないため。
     clearPasskeyLinked();
     renderV2RecoveryNotice();
     throw passkeyError("unavailable", 503);
@@ -23012,6 +23013,8 @@ function passkeyErrorMessage(error) {
   switch (error?.passkeyCode) {
     case "unavailable":
       return "パスキーで控える機能は準備中です。引き継ぎコードで控えてください。";
+    case "temporary":
+      return "サーバーが一時的に利用できません。しばらくおいてからもう一度お試しください。";
     case "network":
       return "通信できませんでした。接続を確認してもう一度お試しください。";
     case "rate-limited":

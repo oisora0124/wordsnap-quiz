@@ -825,6 +825,8 @@ function bandSandbox(initial = {}) {
     extractFunction("clearPasskeyLinked"),
     extractFunction("passkeyLinkProtects"),
     extractFunction("passkeyError"),
+    extractFunction("passkeyErrorMessage"),
+    extractFunction("readJsonResponse"),
     extractFunction("accountApi"),
     "let passkeySession = null;",
   ]);
@@ -849,13 +851,28 @@ test("帯: shouldPromptV2CodeBackup は記録が有効なときだけ偽にな�
   assert.doesNotMatch(extractFunction("shouldPromptVaultKeyBackup"), /passkey/i);
 });
 
-test("帯: 503 を観測したら記録を即座に消す（フラグ OFF で守られていると誤認させない）", async () => {
+test("帯: accounts-disabled の 503 で記録を即座に消す", async () => {
   const ctx = bandSandbox(linked(ROOM_A, true, Date.now()));
-  ctx.v2Fetch = async () => ({ status: 503, ok: false, json: async () => ({ error: "accounts unavailable" }) });
-  ctx.readJsonResponse = async (r) => r.json();
-  await assert.rejects(() => ctx.accountApi("rooms", {}, "t"), (e) => e.passkeyCode === "unavailable");
+  ctx.v2Fetch = async () => Response.json({ error: "accounts unavailable", code: "accounts-disabled" }, { status: 503 });
+  await assert.rejects(() => ctx.accountApi("rooms", {}, "t"), { passkeyCode: "unavailable", status: 503 });
   assert.equal(ctx.localStorage.store.has("wordsnap-passkey-linked:v1"), false);
   assert.equal(ctx.passkeyLinkProtects(ROOM_A), false);
+  assert.equal(ctx.notices, 1);
+});
+
+test("帯: code のない 503 と JSON 以外の 503 では記録を保持し、帯を隠し続ける", async () => {
+  for (const body of ['{"error":"accounts unavailable"}', "<html>Service Unavailable</html>"]) {
+    const ctx = bandSandbox(linked(ROOM_A, true, Date.now()));
+    ctx.v2Fetch = async () => new Response(body, { status: 503 });
+    await assert.rejects(() => ctx.accountApi("rooms", {}, "t"), (error) => {
+      assert.equal(error.passkeyCode, "temporary");
+      assert.equal(error.status, 503);
+      assert.equal(ctx.passkeyErrorMessage(error), "サーバーが一時的に利用できません。しばらくおいてからもう一度お試しください。");
+      return true;
+    });
+    assert.deepEqual(ctx.localStorage.writes, []);
+    assert.equal(ctx.passkeyLinkProtects(ROOM_A), true);
+  }
 });
 
 test("帯: 結びつけを外す・アカウント削除でも記録を消す", () => {

@@ -145,7 +145,7 @@ CREATE INDEX IF NOT EXISTS idx_auth_challenges_created ON auth_challenges (creat
 ### 4.2 API（新規ファイル `functions/api/account.js`。`wordsnap-state.js` の legacy 経路は 1 行も変えない）
 
 すべて `POST`、JSON、同一オリジン確認（`Origin` を **許可リスト `ACCOUNT_ORIGINS`**（§4.6）と照合。`feedback.js` の M1 対策と同形）。
-`ACCOUNTS_ENABLED !== "1"`、または `ACCOUNT_KEK` が未設定・解析不能なら全 op が 503（V2 の `SYNC_V2_ENABLED` と同じ既定 OFF = `wordsnap-state.js:589`）。
+`ACCOUNTS_ENABLED !== "1"`、`ACCOUNT_KEK` が未設定・解析不能、DB バインディングなしのいずれかなら、全 op が 503（`code: "accounts-disabled"`）を返す。封筒の `kid` が鍵リングにない場合も同じ応答を返す。
 
 | op | 認証 | 動作 | 出力 |
 |---|---|---|---|
@@ -462,8 +462,8 @@ TypeError を握り潰して**無制限**になる。また失敗時は常に「
 - 代わりに `wordsnap-passkey-linked:v1`（`{roomId, backedUp, checkedAt}`）を持ち、帯は次のときだけ隠す:
   **現在の部屋が結びつき済み、かつ `backedUp` が真（iCloud 等へ同期されたパスキー）、かつ `checkedAt` が 7 日以内**。
   `checkedAt` は結びつけ成功・`rooms` 一覧の成功で更新する（設定の節を開いたときに静かに `rooms` を呼ぶ。これはアカウントを
-  持つ端末だけの通信で、不変条件 6 には触れない）。**503 を観測したら記録を即座に無効化**し、`unlink-room` / `delete-account`
-  でも消す。`remove-passkey` の後も、再認証による `rooms` の成功までは消しておく（同期されたパスキーを消したかもしれないため）。期限切れ・無効化のときは帯が戻る（フラグ OFF や端末固定のパスキーしか無い状態で「守られている」と誤認させない）。
+  持つ端末だけの通信で、不変条件 6 には触れない）。**503 では `code: "accounts-disabled"` のときだけ記録を即座に無効化**し、それ以外の 503 では記録を保持する。
+  `unlink-room` / `delete-account` でも消す。`remove-passkey` の後も、再認証による `rooms` の成功までは消しておく（同期されたパスキーを消したかもしれないため）。期限切れ・無効化のときは帯が戻る（フラグ OFF や端末固定のパスキーしか無い状態で「守られている」と誤認させない）。
 - `wv_` の注意（`shouldPromptVaultKeyBackup`）は従来どおり引き継ぎコードの保管でしか消えない。
 - 設定の引き継ぎコード節に「パスキーを失うと戻れません。引き継ぎコードも別に控えると安心です」を 1 行残す（決定 3）。
 
