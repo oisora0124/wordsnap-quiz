@@ -71,6 +71,7 @@ function json(body, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(body), { status, headers: { ...HEADERS, ...extraHeaders } });
 }
 const unavailable = () => json({ error: "accounts unavailable" }, 503);
+const accountsDisabled = () => json({ error: "accounts unavailable", code: "accounts-disabled" }, 503);
 const forbidden = () => json({ error: "forbidden" }, 403);
 const rateLimited = () => json({ error: "rate limited", code: "rate-limited" }, 429);
 
@@ -78,6 +79,7 @@ const rateLimited = () => json({ error: "rate limited", code: "rate-limited" }, 
 class Deny extends Error {}
 // 運用側の不備（鍵が無い・ストレージ障害）。データを守るため 503 に倒す。
 class Unavailable extends Error {}
+class AccountsDisabled extends Unavailable {}
 class Limited extends Error {}
 
 // ---- バイト列 ----
@@ -423,7 +425,7 @@ async function sealSecret(kek, accountId, roomId, secret) {
 async function openSecret(kek, accountId, roomId, secretEnv, envKid) {
   const entry = kek.find((k) => k.kid === envKid);
   // 鍵を外したあとに残った封筒。消さずに 503 で止める（KEK を戻せば開ける）。
-  if (!entry) throw new Unavailable();
+  if (!entry) throw new AccountsDisabled();
   let bytes;
   try {
     bytes = b64urlDecode(secretEnv);
@@ -973,9 +975,9 @@ async function readBody(request) {
 
 export async function onRequest({ request, env }) {
   // フラグ OFF・KEK 不備では、何も読まず書かず 503 だけを返す（§6.1 の 7）。
-  if (env.ACCOUNTS_ENABLED !== "1") return unavailable();
+  if (env.ACCOUNTS_ENABLED !== "1") return accountsDisabled();
   const kek = parseKeyRing(env.ACCOUNT_KEK);
-  if (!kek || !env.DB) return unavailable();
+  if (!kek || !env.DB) return accountsDisabled();
   if (request.method !== "POST") return json({ error: "method not allowed" }, 405, { allow: "POST" });
 
   const origins = String(env.ACCOUNT_ORIGINS ?? DEFAULT_ORIGINS).split(",").map((o) => o.trim()).filter(Boolean);
@@ -1009,6 +1011,7 @@ export async function onRequest({ request, env }) {
   } catch (error) {
     if (error instanceof Deny) return forbidden();
     if (error instanceof Limited) return rateLimited();
+    if (error instanceof AccountsDisabled) return accountsDisabled();
     return unavailable();
   }
 }
