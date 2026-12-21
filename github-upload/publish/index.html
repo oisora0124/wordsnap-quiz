@@ -1506,7 +1506,7 @@ button:hover {
 }
 
 button:active {
-  transform: translateY(0);
+  transform: translateY(0) scale(0.97);
 }
 
 button:disabled {
@@ -1809,6 +1809,61 @@ button.ghost.danger:hover {
   color: var(--action-fg);
   background: var(--action-bg);
   box-shadow: var(--shadow-sm);
+  view-transition-name: step-tab-active;
+}
+
+[data-step-panel]:not([hidden]) {
+  view-transition-name: step-panel;
+}
+
+html[data-step-dir="forward"] {
+  --step-shift: 24px;
+}
+
+html[data-step-dir="back"] {
+  --step-shift: -24px;
+}
+
+::view-transition-group(step-tab-active) {
+  animation-duration: 260ms;
+  animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+::view-transition-old(step-panel),
+::view-transition-new(step-panel) {
+  height: auto;
+  object-fit: contain;
+}
+
+::view-transition-old(step-panel) {
+  animation: step-panel-out 160ms ease both;
+}
+
+::view-transition-new(step-panel) {
+  animation: step-panel-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 160ms;
+}
+
+@keyframes step-panel-out {
+  to {
+    opacity: 0;
+    transform: translateX(calc(var(--step-shift) * -1));
+  }
+}
+
+@keyframes step-panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(var(--step-shift));
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
 }
 
 .step-tab.active:hover {
@@ -7379,7 +7434,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.162</span>
+        <span class="app-footer-version">バージョン 1.0.163</span>
         <span class="app-footer-note">
           ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
         </span>
@@ -7565,7 +7620,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.162";
+  const APP_REV = "1.0.163";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -19890,6 +19945,25 @@ function setActiveStep(id, options = {}) {
   }
 }
 
+function navigateStep(id, options = {}) {
+  if (typeof document.startViewTransition !== "function" || prefersReducedMotion() || activeStepId === id) {
+    return setActiveStep(id, options);
+  }
+  const direction = STEP_IDS.indexOf(id) > STEP_IDS.indexOf(activeStepId) ? "forward" : "back";
+  document.documentElement.dataset.stepDir = direction;
+  try {
+    const transition = document.startViewTransition(() => setActiveStep(id, options));
+    const clearDirection = () => {
+      delete document.documentElement.dataset.stepDir;
+    };
+    transition.finished.then(clearDirection, clearDirection);
+    return transition;
+  } catch {
+    delete document.documentElement.dataset.stepDir;
+    return setActiveStep(id, options);
+  }
+}
+
 // 起動時の初期タブを決める純関数。保存されたタブがあれば（有効な値のときに限り）それを使い、
 // 保存が無い初回訪問だけ、単語が既にあるなら「クイズ」から始める（無ければ従来どおり「取り込み」）。
 function initialStepId(saved, wordCount) {
@@ -19908,7 +19982,7 @@ function initStepTabs() {
   nav?.addEventListener("click", (event) => {
     const tab = event.target.closest(".step-tab");
     if (!tab || !nav.contains(tab)) return;
-    setActiveStep(tab.dataset.stepTab, { scroll: true });
+    navigateStep(tab.dataset.stepTab, { scroll: true });
   });
 
   for (const tab of elements.stepTabs) {
@@ -19928,7 +20002,7 @@ function initStepTabs() {
       }
       const nextTab = elements.stepTabs[nextIndex];
       nextTab.focus();
-      setActiveStep(nextTab.dataset.stepTab, { scroll: true });
+      navigateStep(nextTab.dataset.stepTab, { scroll: true });
     });
   }
 }
