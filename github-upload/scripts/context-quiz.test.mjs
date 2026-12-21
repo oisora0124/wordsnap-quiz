@@ -238,7 +238,8 @@ function buildGradeQuizSandbox() {
     "let quizSessionStats = { answered: 0, correct: 0 };",
     "const appState = { words: [], quizCounter: 0 };",
     // 空所補充は採点後に quizWord へ完成文を差し込むため、その受け皿も要る
-    "const elements = { quizFeedback: { textContent: '' }, quizScope: { textContent: '' }," +
+    "function burstSparks() {}",
+    "const elements = { quizFeedback: { textContent: '', classList: { add() {}, remove() {} } }, quizScope: { textContent: '' }," +
       " quizWord: { innerHTML: '', textContent: '' } };",
     `const WRONG_COOLDOWN_MS = ${html.match(/const WRONG_COOLDOWN_MS = ([^;]+);/)[1]};`,
     "const window = { speechSynthesis: {} };",

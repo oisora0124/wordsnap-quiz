@@ -5326,6 +5326,7 @@ textarea:focus-visible {
 }
 
 .choice-button {
+  position: relative;
   display: grid;
   grid-template-columns: 1.5rem minmax(0, 1fr);
   gap: 0.65rem;
@@ -5398,6 +5399,8 @@ textarea:focus-visible {
 
 .review-result-missed li {
   margin: 0.15rem 0;
+  animation: rise 260ms ease-out both;
+  animation-delay: calc(min(var(--i, 0), 9) * 40ms);
 }
 
 .review-result-actions {
@@ -5524,11 +5527,71 @@ body.tutorial-open {
   background: var(--success);
   border-color: rgba(255, 255, 255, 0.6);
   box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.35);
+  padding-right: 2.4rem;
+  animation: choice-pop 320ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.choice-button.correct::after {
+  content: "\2713";
+  position: absolute;
+  right: 0.9rem;
+  top: 50%;
+  font-size: 1.15rem;
+  line-height: 1;
+  transform: translateY(-50%);
+  animation: choice-check 320ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 .choice-button.wrong {
   background: var(--danger);
   border-color: rgba(255, 255, 255, 0.6);
+  animation: choice-shake 300ms ease-in-out;
+}
+
+@keyframes choice-pop {
+  0%, 100% { transform: scale(1); }
+  55% { transform: scale(1.04); }
+}
+
+@keyframes choice-check {
+  0% { opacity: 0; transform: translateY(-50%) scale(0.55); }
+  65% { opacity: 1; transform: translateY(-50%) scale(1.18); }
+  100% { opacity: 1; transform: translateY(-50%) scale(1); }
+}
+
+@keyframes choice-shake {
+  0%, 100% { transform: translateX(0); }
+  20%, 60% { transform: translateX(-4px); }
+  40%, 80% { transform: translateX(4px); }
+}
+
+.quiz-spark {
+  position: fixed;
+  z-index: 1000;
+  left: var(--x);
+  top: var(--y);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  /* 正解の緑の上でも見えるよう、白い粒の周りを緑に光らせる */
+  background: #fff;
+  box-shadow: 0 0 6px 1px var(--success);
+  pointer-events: none;
+  animation: spark-burst 450ms ease-out forwards;
+}
+
+@keyframes spark-burst {
+  from { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  to { opacity: 0; transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) scale(0.35); }
+}
+
+.feedback-in {
+  animation: rise 260ms ease-out;
+}
+
+.count-up {
+  display: inline-block;
+  font-variant-numeric: tabular-nums;
 }
 
 /* 正誤の塗り(緑/赤)の上では白文字がコントラスト不足なので濃い前景にする（A11Y）*/
@@ -7316,7 +7379,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.161</span>
+        <span class="app-footer-version">バージョン 1.0.162</span>
         <span class="app-footer-note">
           ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
         </span>
@@ -7502,7 +7565,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.161";
+  const APP_REV = "1.0.162";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -20369,6 +20432,51 @@ function prefersReducedMotion() {
   }
 }
 
+function burstSparks(el) {
+  if (prefersReducedMotion() || !el || typeof document.body?.append !== "function") return;
+  const rect = el.getBoundingClientRect();
+  const centerX = rect.left + rect.width / 2;
+  const centerY = rect.top + rect.height / 2;
+  for (let index = 0; index < 8; index += 1) {
+    const angle = (Math.PI * 2 * index) / 8;
+    const spark = document.createElement("span");
+    spark.className = "quiz-spark";
+    spark.setAttribute("aria-hidden", "true");
+    spark.style.setProperty("--x", `${centerX}px`);
+    spark.style.setProperty("--y", `${centerY}px`);
+    spark.style.setProperty("--dx", `${Math.cos(angle) * 34}px`);
+    spark.style.setProperty("--dy", `${Math.sin(angle) * 34}px`);
+    let timeoutId;
+    const remove = () => {
+      clearTimeout(timeoutId);
+      spark.remove();
+    };
+    spark.addEventListener("animationend", remove, { once: true });
+    document.body.append(spark);
+    timeoutId = setTimeout(remove, 700);
+  }
+}
+
+function countUp(el, target, duration) {
+  const finalValue = Math.max(0, Math.floor(Number(target) || 0));
+  if (!el) return;
+  if (prefersReducedMotion() || typeof requestAnimationFrame !== "function") {
+    el.textContent = String(finalValue);
+    return;
+  }
+  el.textContent = "0";
+  let startedAt;
+  const step = (timestamp) => {
+    if (startedAt === undefined) startedAt = timestamp;
+    const progress = Math.min(1, Math.max(0, (timestamp - startedAt) / duration));
+    const eased = 1 - (1 - progress) ** 3;
+    el.textContent = String(Math.round(finalValue * eased));
+    if (progress < 1) requestAnimationFrame(step);
+    else el.textContent = String(finalValue);
+  };
+  requestAnimationFrame(step);
+}
+
 // 連続学習日数の形を正規化する。count と last（YYYY-MM-DD）が揃っていなければ未学習扱い。
 // best は「過去最高の連続日数」。単語ごとの history は直近50件までしか残らないため、
 // 履歴からの再計算だけでは古い記録が失われる。達成した時点で保存し、減らさない。
@@ -31580,11 +31688,17 @@ function renderReviewResult() {
 
   const score = document.createElement("p");
   score.className = "review-result-score";
-  score.textContent = result.flashcard
-    ? `${result.label}：${result.total}語中${correct}語を「知ってる」に仕分け`
-    : result.missedCount === 0
-      ? `${result.label}：全${result.total}語を間違えずにクリア`
-      : `${result.label}：${result.total}語中${correct}語を間違えずに正解`;
+  if (result.flashcard) {
+    score.textContent = `${result.label}：${result.total}語中${correct}語を「知ってる」に仕分け`;
+  } else if (result.missedCount === 0) {
+    score.textContent = `${result.label}：全${result.total}語を間違えずにクリア`;
+  } else {
+    score.append(`${result.label}：${result.total}語中`);
+    const correctCount = document.createElement("span");
+    correctCount.className = "count-up";
+    score.append(correctCount, "語を間違えずに正解");
+    countUp(correctCount, correct, 600);
+  }
   box.append(score);
 
   if (result.missedWords.length > 0) {
@@ -31596,8 +31710,9 @@ function renderReviewResult() {
       : `間違えた単語（${result.missedWords.length}語）`;
     missed.append(head);
     const list = document.createElement("ul");
-    for (const item of result.missedWords) {
+    for (const [index, item] of result.missedWords.entries()) {
       const li = document.createElement("li");
+      li.style.setProperty("--i", index);
       const term = document.createElement("strong");
       term.textContent = item.term;
       const meaning = document.createElement("span");
@@ -36504,7 +36619,10 @@ function gradeQuiz(choiceId, dontKnow = false, options = {}) {
   // 場合の保険で、実際には◯問後の条件が先に成立することが多い（OR判定はavailableQuizWords側）
   const answeredAt = Date.now();
   if (!isCorrect) word.learning.blockedUntil = answeredAt + WRONG_COOLDOWN_MS;
-  if (!currentQuiz.flashcard) highlightChoices(choiceId);
+  if (!currentQuiz.flashcard) {
+    highlightChoices(choiceId);
+    if (isCorrect) burstSparks(elements.choices?.querySelector(".choice-button.correct"));
+  }
   // 空所補充は採点後に完成した英文を見せ、どの語が入るのかを文脈ごと確認できるようにする。
   if (currentQuiz.context?.en) {
     elements.quizWord.innerHTML = highlightTermInSentence(
@@ -36608,6 +36726,9 @@ function gradeQuiz(choiceId, dontKnow = false, options = {}) {
       : `正解は${answerFeedback}。あとでもう一度出します。`;
     elements.quizFeedback.textContent += confusionNote;
     elements.quizFeedback.textContent += adaptiveScheduleNote(srsInfo);
+    elements.quizFeedback.classList.remove("feedback-in");
+    void elements.quizFeedback.offsetWidth;
+    elements.quizFeedback.classList.add("feedback-in");
     elements.quizScope.textContent = reviewScopeText();
     renderQuizProgress();
     persistReviewProgress(); // 問題が進むたびに再開用スナップショットを更新する
@@ -36631,6 +36752,9 @@ function gradeQuiz(choiceId, dontKnow = false, options = {}) {
       : `惜しい。正解は${answerFeedback}。2〜3問後にもう一度出します。`;
   elements.quizFeedback.textContent += confusionNote;
   elements.quizFeedback.textContent += adaptiveScheduleNote(srsInfo);
+  elements.quizFeedback.classList.remove("feedback-in");
+  void elements.quizFeedback.offsetWidth;
+  elements.quizFeedback.classList.add("feedback-in");
   persistAppState();
   renderAccuracy();
   updateSavedWordRow(word);

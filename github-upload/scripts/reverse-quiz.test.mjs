@@ -555,7 +555,8 @@ function buildGradeQuizSandbox() {
     "let quizStarted = true;",
     "let quizSessionStats = { answered: 0, correct: 0 };",
     "const appState = { words: [], quizCounter: 0 };",
-    "const elements = { quizFeedback: { textContent: '' }, quizScope: { textContent: '' } };",
+    "function burstSparks() {}",
+    "const elements = { quizFeedback: { textContent: '', classList: { add() {}, remove() {} } }, quizScope: { textContent: '' } };",
     `const WRONG_COOLDOWN_MS = ${html.match(/const WRONG_COOLDOWN_MS = ([^;]+);/)[1]};`,
     "const window = {};",
     // 検証対象の3経路：受け取ったpromptModeをそのまま記録するレコーダースタブ
