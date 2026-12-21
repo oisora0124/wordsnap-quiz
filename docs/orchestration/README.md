@@ -23,7 +23,7 @@ node tools/route.mjs decide '{"task_type":"impl","goal":"...","risk":"medium","t
 # 2. 委任・実装する（憲法ファイル＋差分だけを渡す。リポジトリ全体を渡さない）
 
 # 3. 実績を記録する（後で経路を見直すため）
-node tools/route.mjs record <task_id> '{"chosen_model":"gpt-6.2-sol","pass_fail":"pass","retries":0}'
+node tools/route.mjs record <task_id> '{"chosen_model":"gpt-6.2-sol","pass_fail":"pass","retries":0,"input_tokens":120000,"output_tokens":9000,"limit_pct":7}'
 
 # 4. たまったら集計して経路を寄せる
 node tools/route.mjs stats
@@ -32,7 +32,8 @@ node tools/route.mjs stats
 ## 原則
 
 - 低〜中リスクで自動検査できる機械的な処理は E を選ぶ。`risk` を省略した場合は `high` として扱う。低リスク変更が自動検査に合格したら、追加モデルによるレビューは省く。
-- 通常の実装と第1案は Sol が担当する。A の直接処理、C の比較審査、D の作成は Astra が担当する。Luna の既定の担当は B の量産と C の第2案に限る。作成者とレビュアーは別モデルにする。
+- 実装（D の作成を含む）と第1案は Sol が担当する。A の直接処理と C・D の審査は Astra が担当する。Luna は B の低リスク・量産と C の第2案を担当する。作成者とレビュアーは別モデルにする。
+- `limit_pct` には、その作業で Codex の 5 時間枠が何 % 増えたかを書く（実行記録 `~/.codex/sessions/**.jsonl` の `rate_limits.primary.used_percent` の開始と終了の差）。モデルごとに枠の重さが違うので、トークン数だけでは比べられない。
 - `avoid_models` の指定を優先する。優先候補が尽きて別のモデルを割り当てた場合は、理由と代替モデルを警告に出す。
 - 実績が同じ `task_type` で 30 件以上たまったら、一発合格率が高くトークンの小さい経路へ寄せる。
 
@@ -41,7 +42,7 @@ node tools/route.mjs stats
 | モード | 使いどころ | 既定ルート（Codex主軸・Claude最小） |
 |---|---|---|
 | A | 前例のない設計・未確定仕様を直接処理 | 直接処理は Astra（gpt-6.3-astra）、レビューは Sol（gpt-6.2-sol） |
-| B | 低〜中リスクの委任・量産 | 通常は Sol。`bulk: true` の場合は Luna（gpt-6-luna、予備は gpt-5.6-luna） |
+| B | 低〜中リスクの委任・量産 | 中リスクは Sol。`risk: low` と `bulk: true` は Luna（gpt-6-luna、予備は gpt-5.6-luna） |
 | C | 独立案の比較価値が高い | 第1案は Sol、第2案は Luna、比較審査は Astra |
-| D | 高リスクだが仕様は明確 | 作成は Astra、差分レビューは Sol |
+| D | 高リスクだが仕様は明確 | 作成は Sol、差分レビューは Astra。作成が 2 回失敗したら作成 Astra・レビュー Sol に上げる |
 | E | 型・ルール・テスト・SQLで機械処理 | モデル不使用 |
