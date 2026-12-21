@@ -19,7 +19,7 @@
 // network-first のフォールバックでその古い本体が表示される（1.0.77 が出る事故）。
 // 版を埋め込めばリリースのたびに中身が変わり、入れ直し→本体の取り直し→
 // activate で旧キャッシュ削除、まで自動で起きる。
-const APP_REV = "1.0.156";
+const APP_REV = "1.0.157";
 const CACHE_NAME = `wordsnap-v7-${APP_REV}`;
 // OCRの実行コード・言語データ（計十数MB）はアプリの版と別のキャッシュに置き、更新で消さない。
 // 版ごとに消していた頃は、アプリ更新後にオフラインになると以前使えたOCRが起動できなかった。
@@ -50,7 +50,7 @@ async function moveOcrAssets(fromNames) {
 
 // 最初に確保しておくファイル（アプリ本体は必須、アイコン等は1つ失敗しても他を続ける）
 // かつて wordsnap-quiz.html も入れていたが、このファイルは存在せず、配信側の
-// フォールバックで index.html が返るため、アプリ本体（約550KB）を誤ったURLで
+// フォールバックで index.html が返るため、アプリ本体を誤ったURLで
 // もう一部キャッシュしていた。端末の空き容量を無駄に使うので "./" だけにする。
 const CORE_PRECACHE_URL = "./";
 const OPTIONAL_PRECACHE_URLS = [

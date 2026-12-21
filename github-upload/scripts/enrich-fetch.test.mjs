@@ -258,6 +258,11 @@ test("描画: 発音記号と例文に出典を付け、機械変換の IPA に�
   const line = enrichSourceLine({ label: "Wiktionary", url: "https://en.wiktionary.org/wiki/apple", license: "CC BY-SA 4.0" });
   assert.match(line, /出典: <a href="https:\/\/en\.wiktionary\.org\/wiki\/apple" target="_blank" rel="noopener noreferrer">Wiktionary ↗<\/a>（CC BY-SA 4\.0）/);
   assert.equal(enrichSourceLine(null), "");
+  // http(s) 以外のURLはリンクにせず、出典名だけを出す。
+  for (const url of ["javascript:alert(1)", " JavaScript:alert(1)", "data:text/html,x", "//evil.example"]) {
+    assert.equal(enrichSourceLine({ label: "X", url, license: null }), `<p class="enrich-source">出典: X</p>`, url);
+  }
+  assert.match(enrichSourceLine({ label: "X", url: "HTTP://example.com/a", license: null }), /<a href="HTTP:\/\/example\.com\/a"/);
   assert.equal(enrichSourceLine({ label: "Datamuse（CMU発音辞書からの機械変換）", url: null, license: null }), `<p class="enrich-source">出典: Datamuse（CMU発音辞書からの機械変換）</p>`);
   const norm = normalizeExamplesData({ examples: ["a"], definitions: [], source: { label: "Wiktionary", url: "u", license: "L" } });
   assert.equal(json(norm.source), json({ label: "Wiktionary", url: "u", license: "L" }), "書き戻しでも出典を保つ");
