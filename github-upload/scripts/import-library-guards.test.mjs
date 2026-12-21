@@ -397,8 +397,10 @@ function jsonImportSandbox(activeRoomId = "") {
   let release;
   const persistence = new Promise((resolve) => { release = resolve; });
   const pieces = [
-    // 今の同期先 A の端末内容（語・削除記録・ゴミ箱）。別の部屋へ切り替えて復元するときは持ち込まない。
-    "let appState = { words: [{ term: 'old' }], decks: [], deletions: { 'd1 shared': 5 }, trash: [{ id: 't-a' }] };",
+    // 別の部屋へ切り替えて復元するときは、今の同期先の内容を持ち込まない。
+    "let appState = { words: [{ term: 'old' }], decks: [], deletions: { 'd1 shared': 5 }," +
+      " trash: [{ id: 't-a', word: { term: 'other', deckId: 'd1' }, deletedAt: Date.now() }]," +
+      " trashPurges: { 'd1:shared': Date.now() } };",
     "let currentQuiz = { id: 'q' };",
     "const selectedIds = new Set(['x']);",
     extractConst("SYNC_V2_NATIVE_PROVENANCE"),
@@ -414,6 +416,12 @@ function jsonImportSandbox(activeRoomId = "") {
     "function deletionKeyForWord(word) { return word.term; }",
     "function reviveAgainstDeletion() {}",
     "function mergeTrashEntries(sources) { return sources.flat(); }",
+    extractConst("DAY_MS"),
+    extractConst("TRASH_TTL_MS"),
+    extractFunction("normalizeTerm"),
+    extractFunction("trashKeyForWord"),
+    extractFunction("sanitizeTrashPurges"),
+    extractFunction("mergeTrashPurges"),
     "function undoSignature(state) { return JSON.stringify(state.words); }",
     "let __status; let __undo; let __cleared = 0;",
     "function remapDeletionKeyWith(key) { return key; }",
@@ -556,6 +564,7 @@ test("JSON読み込み: 「切り替えて復元」はJSONとバックアップ�
   assert.deepEqual(j.sandbox.mergedLocal.words.map((w) => w.term), ["apple"]);
   assert.deepEqual(j.sandbox.mergedLocal.deletions, {}, "今の部屋の削除記録で復元先の語を消さない");
   assert.deepEqual(j.sandbox.mergedLocal.trash, []);
+  assert.equal(j.sandbox.mergedLocal.trashPurges?.["d1:shared"], undefined);
   assert.deepEqual(JSON.parse(JSON.stringify(j.state().words.map((w) => w.term))), ["apple", "remote"]);
   assert.deepEqual(j.calls, [
     ["claim", "recover"], ["GET", backupCredential.roomId], ["merge"], ["activate"],

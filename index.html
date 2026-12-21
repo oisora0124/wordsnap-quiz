@@ -7316,7 +7316,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.159</span>
+        <span class="app-footer-version">バージョン 1.0.160</span>
         <span class="app-footer-note">
           ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
         </span>
@@ -7502,7 +7502,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.159";
+  const APP_REV = "1.0.160";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -20340,6 +20340,7 @@ function defaultState() {
     savedAt: 0,
     deletions: {},
     trash: [],
+    trashPurges: {},
     streak: { count: 0, last: "" },
   };
 }
@@ -20427,7 +20428,7 @@ function trashKeyForWord(word) {
   return `${word.deckId || ""}:${normalizeTerm(word.term)}`;
 }
 
-function sanitizeTrash(raw, now) {
+function sanitizeTrash(raw, now, trashPurges) {
   if (!Array.isArray(raw)) return [];
   const cutoff = (now || 0) - TRASH_TTL_MS;
   const entries = new Map();
@@ -20437,6 +20438,7 @@ function sanitizeTrash(raw, now) {
     const word = normalizeWord(item?.word || item);
     if (!word.term || !word.meaning) continue;
     const key = trashKeyForWord(word);
+    if (trashPurges?.[key] >= deletedAt) continue;
     const existing = entries.get(key);
     if (!existing || deletedAt > existing.deletedAt) {
       entries.set(key, {
@@ -20595,6 +20597,8 @@ function normalizeState(state) {
   let activeDeckId = source.activeDeckId;
   if (activeDeckId !== "all" && !deckIds.has(activeDeckId)) activeDeckId = "all";
 
+  const now = Date.now();
+  const trashPurges = sanitizeTrashPurges(source.trashPurges, now);
   return {
     learningSchemaVersion: Math.max(
       LEARNING_SCHEMA_VERSION,
@@ -20605,8 +20609,9 @@ function normalizeState(state) {
     quizCounter: nonNegativeInteger(source.quizCounter),
     activeDeckId,
     savedAt: nonNegativeNumber(source.savedAt),
-    deletions: sanitizeDeletions(source.deletions, Date.now()),
-    trash: sanitizeTrash(source.trash, Date.now()),
+    deletions: sanitizeDeletions(source.deletions, now),
+    trash: sanitizeTrash(source.trash, now, trashPurges),
+    trashPurges,
     streak: normalizeStreak(source.streak),
   };
 }
@@ -23863,6 +23868,7 @@ function stateSignature(state) {
     activeDeckId: state.activeDeckId,
     deletions: Object.entries(state.deletions || {}).sort((a, b) => a[0].localeCompare(b[0])),
     trash: state.trash || [],
+    trashPurges: Object.entries(state.trashPurges || {}).sort((a, b) => a[0].localeCompare(b[0])),
     streak: normalizeStreak(state.streak),
   }, (key, value) => key === "enrich" ? undefined : value);
 }
@@ -23992,10 +23998,24 @@ function mergeAppStates(localState, remoteState, suppliedOptions) {
   }
   remainingWords.forEach((word) => addWord(word, "remote"));
 
-  const mergedWordKeys = new Set(mergedWords.map(wordKey));
-  const mergedTrash = mergeTrashEntries([local.trash, remote.trash], remapDeckId).filter(
-    (entry) => !mergedWordKeys.has(trashKeyForWord(entry.word)),
+  const remapTrashPurgeDeckId = (id) => deckIdMap.get(id) || id;
+  const trashPurges = mergeTrashPurges(
+    [local.trashPurges, remote.trashPurges],
+    remapTrashPurgeDeckId,
+    Date.now(),
   );
+  // 消えた単語帳の項目は移し替え後に完全削除の記録と照合できなくなるため。
+  const trashSources = [local.trash, remote.trash].map((trash) => (Array.isArray(trash) ? trash : []).filter((entry) => {
+    const word = entry?.word || entry;
+    const deckId = remapTrashPurgeDeckId(word?.deckId);
+    const key = trashKeyForWord({ deckId, term: String(word?.term || "") });
+    return !(trashPurges[key] >= entry?.deletedAt);
+  }));
+  const mergedWordKeys = new Set(mergedWords.map(wordKey));
+  const mergedTrash = mergeTrashEntries(trashSources, remapDeckId).filter((entry) => {
+    const key = trashKeyForWord(entry.word);
+    return !mergedWordKeys.has(key) && !(trashPurges[key] >= entry.deletedAt);
+  });
 
   const localDeckIds = new Set(decks.map((deck) => deck.id));
   const remoteActive = remote.activeDeckId === "all" ? "all" : remapDeckId(remote.activeDeckId);
@@ -24017,8 +24037,29 @@ function mergeAppStates(localState, remoteState, suppliedOptions) {
     savedAt: Math.max(local.savedAt, remote.savedAt),
     deletions: mergedDeletions,
     trash: mergedTrash,
+    trashPurges,
     streak: mergeStreaks(local.streak, remote.streak),
   };
+}
+
+function sanitizeTrashPurges(raw, now) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  return Object.fromEntries(Object.entries(raw).filter(([, at]) =>
+    typeof at === "number" && at > 0 && at >= now - TRASH_TTL_MS && at <= now + DAY_MS,
+  ));
+}
+
+function mergeTrashPurges(sources, remapDeckId, now) {
+  const merged = {};
+  for (const source of sources) {
+    for (const [rawKey, at] of Object.entries(sanitizeTrashPurges(source, now))) {
+      const sep = rawKey.indexOf(":");
+      if (sep < 0) continue;
+      const key = `${remapDeckId(rawKey.slice(0, sep))}${rawKey.slice(sep)}`;
+      merged[key] = Math.max(merged[key] || 0, at);
+    }
+  }
+  return merged;
 }
 
 function mergeTrashEntries(sources, remapDeckId) {
@@ -26253,6 +26294,9 @@ async function performUndoOnce() {
     }
     if (latest && latest >= wordAddedMs(word)) word.addedAt = revivedAddedAtIso(latest); // 墓標より新しい追加時刻にする
   }
+  // 控えのあとに完全削除した、または同期で受け取った完全削除の記録を、取り消しで失わない。
+  restored.trashPurges = mergeTrashPurges([restored.trashPurges, appState?.trashPurges], remapDeck, Date.now());
+  restored.trash = restored.trash.filter((entry) => !(restored.trashPurges[trashKeyForWord(entry.word)] >= entry.deletedAt));
   // 端末への保存が済んだことを確かめてから「元に戻しました」と伝え、取り消しの控えを消す。
   // 保存領域が使えない端末では、従来はメモリ上だけ戻して成功と伝え、控えも消していたため、
   // 再読込で操作後の状態に戻り、やり直す手段も無かった。失敗したら戻す前の状態に返し、控えは残す。
@@ -26537,13 +26581,15 @@ function consolidateSameNameDecks(state) {
     deletions[key] = Math.max(Number(deletions[key] || 0), Number(ts || 0));
   }
   state.deletions = deletions;
+  const now = Date.now();
+  state.trashPurges = mergeTrashPurges([state.trashPurges], canon, now);
   // 削除済みも所属を読み替え、同じ語（単語帳＋語）は新しい方だけ残し、生きている語と重なる項目は除く
   // （同期のマージと同じ形）。
   for (const entry of state.trash || []) {
     if (entry?.word) entry.word.deckId = canon(entry.word.deckId);
   }
   const liveKeys = new Set(state.words.map((word) => trashKeyForWord(word)));
-  state.trash = sanitizeTrash(state.trash, Date.now()).filter(
+  state.trash = sanitizeTrash(state.trash, now, state.trashPurges).filter(
     (entry) => !liveKeys.has(trashKeyForWord(entry.word)),
   );
   if (state.activeDeckId !== "all") state.activeDeckId = canon(state.activeDeckId);
@@ -29780,7 +29826,15 @@ function focusTrashActionAfterRemoval(removedIndex, action) {
   target?.focus({ preventScroll: true });
 }
 
-// 削除済みから1件だけ完全に削除する（復元不可。削除の記録は残すので同期で復活しない）
+// 同じ削除の写しは削除時刻を共有するため、その時刻を記録すれば後の再削除を巻き込まずに消せる。
+function recordTrashPurges(entries) {
+  const purges = (appState.trashPurges ??= {});
+  for (const entry of entries) {
+    const key = trashKeyForWord(entry.word);
+    purges[key] = Math.max(purges[key] || 0, entry.deletedAt);
+  }
+}
+
 function permanentlyDeleteTrash(trashId, button) {
   const trash = appState.trash || [];
   const removedIndex = trash.findIndex((entry) => entry.id === trashId);
@@ -29792,6 +29846,7 @@ function permanentlyDeleteTrash(trashId, button) {
     setStatus(`「${term}」を完全に削除します（元に戻せません）。よければもう一度「完全削除」を押してください（4秒で取り消し）。`);
     return;
   }
+  recordTrashPurges([item]);
   appState.trash = (appState.trash || []).filter((entry) => entry.id !== trashId);
   saveState();
   setStatus(`「${term}」を完全に削除しました。`);
@@ -29810,6 +29865,7 @@ function emptyTrash() {
     setStatus(`削除済みの ${n}件 を完全に削除します（元に戻せません）。よければもう一度押してください（4秒で取り消し）。`);
     return;
   }
+  recordTrashPurges(appState.trash);
   appState.trash = [];
   saveState();
   setStatus(`削除済みの${n}件を完全に削除しました。`);
@@ -39927,6 +39983,7 @@ elements.importConfirmButton?.addEventListener("click", async () => {
     const previousDecks = appState.decks || [];
     const previousDeletions = appState.deletions || {};
     const previousTrash = appState.trash || [];
+    const previousTrashPurges = appState.trashPurges;
     // 読み込んだ状態に同名の単語帳が複数あれば、同期のマージと同じ形（先頭へ統合）に先に揃える。
     // 揃えないと、読み込んだ側の墓標や語の所属が同期の同一性とずれ、戻した語が次の同期で消える。
     appState = consolidateSameNameDecks(normalizeState(imported));
@@ -39961,7 +40018,11 @@ elements.importConfirmButton?.addEventListener("click", async () => {
     // 置換前の「削除済み」（ゴミ箱、30日）も引き継ぐ。墓標は引き継ぐのにゴミ箱の実体だけ捨てると、
     // 同期していない端末ではその語を二度と手元から戻せない（同期端末は次の合流でサーバー経由で戻る）。
     // 単語帳IDは墓標と同じ対応表で読み替える。同じ語は新しい削除の方を採る（同期のマージと同じ）。
-    appState.trash = mergeTrashEntries([appState.trash || [], previousTrash], remapDeck);
+    const purges = mergeTrashPurges([appState.trashPurges, previousTrashPurges], remapDeck, deletedAt);
+    appState.trashPurges = purges;
+    appState.trash = mergeTrashEntries([appState.trash || [], previousTrash], remapDeck).filter(
+      (entry) => !(purges[trashKeyForWord(entry.word)] >= entry.deletedAt),
+    );
     // 端末への保存が済んだことを確かめてから成功と伝える（共有単語帳の追加・元に戻すと同じ）。
     // 従来は投げっぱなしの保存で「読み込みました」と出し、保存できない端末では再読込で置き換え前に
     // 戻るのに、墓標つきの置き換え後の状態だけがサーバーへ送られていた。失敗したら置き換え前へ返す。
@@ -40049,10 +40110,12 @@ elements.clearAllButton.addEventListener("click", () => {
     })),
   ];
   const deletions = sanitizeDeletions(appState.deletions, deletedAt);
+  const trashPurges = sanitizeTrashPurges(appState.trashPurges, deletedAt);
   for (const word of appState.words) deletions[deletionKeyForWord(word)] = deletedAt;
   appState = defaultState();
   appState.deletions = deletions;
   appState.trash = sanitizeTrash(trash, deletedAt);
+  appState.trashPurges = trashPurges;
   candidates = [];
   candidateVisibleCount = CANDIDATE_PAGE_SIZE;
   clearAutoNextTimer();
