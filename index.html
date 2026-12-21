@@ -2467,24 +2467,34 @@ button.ghost.danger:hover {
   font-size: 0.9rem;
 }
 
-.save-notice {
+.save-notice,
+.other-tab-notice {
   position: fixed;
   z-index: 80;
   right: max(16px, env(safe-area-inset-right));
-  bottom: calc(88px + env(safe-area-inset-bottom));
   width: min(360px, calc(100vw - 32px));
   margin: 0;
   padding: 12px 14px;
-  border: 1px solid color-mix(in srgb, var(--success) 42%, var(--line));
   border-radius: var(--r-md);
-  background: var(--surface-raised);
-  color: var(--ink);
   box-shadow: var(--shadow-lg);
   font-size: 0.88rem;
   font-weight: 650;
 }
 
-.save-notice[data-state="error"] {
+.save-notice {
+  bottom: calc(88px + env(safe-area-inset-bottom));
+  border: 1px solid color-mix(in srgb, var(--success) 42%, var(--line));
+  background: var(--surface-raised);
+  color: var(--ink);
+}
+
+.other-tab-notice {
+  top: max(16px, env(safe-area-inset-top, 0px));
+  border: 1px solid var(--line);
+}
+
+.save-notice[data-state="error"],
+.other-tab-notice {
   border-color: color-mix(in srgb, var(--danger) 55%, var(--line));
   background: var(--danger-soft);
   color: var(--danger-text);
@@ -7306,7 +7316,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.158</span>
+        <span class="app-footer-version">バージョン 1.0.159</span>
         <span class="app-footer-note">
           ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
         </span>
@@ -7420,6 +7430,7 @@ accurate 正確な"
     </div>
 
     <p id="saveNotice" class="status save-notice" role="status" aria-live="polite" aria-atomic="true" hidden></p>
+    <p id="otherTabNotice" class="status other-tab-notice" role="alert" hidden>このアプリを別のタブでも開いています。両方で操作すると、片方の変更が消えることがあります。使わないタブを閉じてください。</p>
 
     <script>
 // iPhone の Safari は file:// で開くと localStorage / sessionStorage に
@@ -7491,7 +7502,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.158";
+  const APP_REV = "1.0.159";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -18122,6 +18133,7 @@ const elements = {
   hiAccToggle: document.querySelector("#hiAccToggle"),
   status: document.querySelector("#status"),
   saveNotice: document.querySelector("#saveNotice"),
+  otherTabNotice: document.querySelector("#otherTabNotice"),
   importAllSavedActions: document.querySelector("#importAllSavedActions"),
   importGoLibraryButton: document.querySelector("#importGoLibraryButton"),
   importClearButton: document.querySelector("#importClearButton"),
@@ -25723,6 +25735,58 @@ async function bootstrapNewUserIdentity({ foreignSyncId, identityDecisionDeferre
     }
     startSyncWithEstablishedIdentity({ keyGenerationFailed, identityDecisionDeferred });
   }
+}
+
+function startOtherTabWatch() {
+  const { otherTabNotice } = elements;
+  const id = createId();
+  const otherTabs = new Set();
+
+  const connect = () => {
+    let channel;
+    try {
+      channel = new BroadcastChannel("wordsnap-tabs");
+      channel.onmessage = ({ data }) => {
+        if (typeof data?.id !== "string" || data.id === id) return;
+        switch (data.type) {
+          case "hello":
+            otherTabs.add(data.id);
+            channel.postMessage({ type: "here", id });
+            break;
+          case "here":
+            otherTabs.add(data.id);
+            break;
+          case "bye":
+            otherTabs.delete(data.id);
+            break;
+          default:
+            return;
+        }
+        otherTabNotice.hidden = otherTabs.size === 0;
+      };
+      channel.postMessage({ type: "hello", id });
+      return channel;
+    } catch {
+      channel?.close();
+      return null;
+    }
+  };
+
+  let channel = connect();
+  if (!channel) return;
+  window.addEventListener("pagehide", () => {
+    if (!channel) return;
+    channel.postMessage({ type: "bye", id });
+    // 離脱中のページが別タブの hello に応答しないようにする。
+    channel.close();
+    channel = null;
+  });
+  window.addEventListener("pageshow", (event) => {
+    if (!event.persisted) return;
+    otherTabs.clear();
+    otherTabNotice.hidden = true;
+    channel = connect();
+  });
 }
 
 function initWordsnapSync() {
@@ -40660,6 +40724,7 @@ try {
 }
 initLearningQuote();
 initStorageWarning();
+startOtherTabWatch();
 initServiceWorker();
 renderAll();
 // 前回のクイズ設定（単語帳・範囲・シャッフル）を復元する。失敗しても起動は続ける。
