@@ -164,7 +164,8 @@ function sandbox() {
     ...[
       "beginLocalPersist", "endLocalPersist", "persistAppStateCheckedOnce", "persistAppStateChecked",
       "holdSyncPush", "holdSyncPull", "heldSyncTargetMatches", "resumeHeldSync",
-      "scheduleSyncPush", "flushPendingSyncPush", "scheduleSyncRetry", "pushWordsnapState", "pullWordsnapState", "bumpSyncRequestGen",
+      "scheduleSyncPush", "reserveSyncPush", "flushPendingSyncPush", "flushPendingSyncPushBeforeSwitch",
+      "scheduleSyncRetry", "pushWordsnapState", "pullWordsnapState", "bumpSyncRequestGen",
       "forcePushOverwrite", "restoreFromRevision", "restoreNativeV2AfterFailedLegacySwitch",
     ].map(extractFunction),
   ].join("\n"), ctx);
@@ -332,6 +333,72 @@ test("間隔待ちでも flushPendingSyncPush はすぐに送る", async () => {
   assert.equal(ctx.clock.pending.size, 0);
   await ctx.clock.advance(10000);
   assert.equal(ctx.puts.length, 2);
+});
+
+test("時計が戻っても送信の予約は最長 10 秒で発火する", async () => {
+  const ctx = sandbox();
+  await ctx.pushWordsnapState();
+  await ctx.clock.advance(-30000);
+  ctx.scheduleSyncPush();
+  await ctx.clock.advance(9999);
+  assert.equal(ctx.puts.length, 1);
+  await ctx.clock.advance(1);
+  assert.equal(ctx.puts.length, 2);
+});
+
+test("取得失敗で消えた送信予約は、版が同じでも接続回復時に立て直す", async () => {
+  const ctx = sandbox();
+  await ctx.pushWordsnapState();
+  ctx.appState.words.push({ term: "unsent" });
+  ctx.scheduleSyncPush();
+  const dirtyGen = ctx.syncState.dirtyGen;
+  ctx.syncRequest = async () => { throw service503(); };
+  await ctx.pullWordsnapState({ silent: true });
+  assert.equal(ctx.syncState.connected, false);
+  await ctx.clock.advance(10000);
+  assert.equal(ctx.syncState.pushTimer, 0);
+  assert.equal(ctx.puts.length, 1);
+
+  ctx.syncRequest = async () => ({ stateRev: ctx.server.rev, state: null });
+  await ctx.pullWordsnapState({ silent: true });
+  assert.equal(ctx.syncState.connected, true);
+  assert.equal(ctx.syncState.dirtyGen, dirtyGen);
+  await ctx.clock.advance(399);
+  assert.equal(ctx.puts.length, 1);
+  await ctx.clock.advance(1);
+  assert.deepEqual(ctx.puts[1]?.body.words, ctx.appState.words);
+  assert.equal(ctx.syncState.syncedGen, dirtyGen);
+});
+
+test("定期取得の合流で PUT を始めたら通常の送信予約を取り消す", async () => {
+  const ctx = sandbox();
+  await ctx.pushWordsnapState();
+  ctx.appState.words.push({ term: "local" });
+  ctx.scheduleSyncPush();
+  assert.equal(ctx.syncState.pushTimerWaitingForInterval, true);
+  ctx.server.rev += 1;
+  ctx.server.state.words.push({ term: "remote" });
+
+  assert.equal(await ctx.pullWordsnapState({ silent: true }), true);
+  assert.deepEqual(ctx.puts[1]?.body.words.map(({ term }) => term), ["keep", "local", "remote"]);
+  assert.equal(ctx.syncState.pushTimer, 0);
+  assert.equal(ctx.syncState.pushTimerWaitingForInterval, false);
+  await ctx.clock.advance(10000);
+  assert.equal(ctx.puts.length, 2);
+});
+
+test("PUT を始めても保存後の強制送信と再試行回数を持つ予約は残す", async () => {
+  const ctx = sandbox();
+  ctx.holdSyncPush({ force: true, retryAttempt: 2 }, ROOM);
+  ctx.resumeHeldSync();
+  const timer = ctx.syncState.pushTimer;
+  await ctx.pushWordsnapState();
+  assert.equal(ctx.syncState.pushTimer, timer);
+  ctx.syncState.connected = false;
+  ctx.putErrors.push(service503());
+  await ctx.clock.advance(400);
+  assert.equal(ctx.puts.length, 2);
+  assert.equal(ctx.clock.pending.size, 0);
 });
 
 test("同期先がない場合や未接続の場合は送信を予約しない", async () => {
@@ -663,6 +730,39 @@ test("旧キーの切り替え先を取得できなければ元へ戻り、手�
   assert.equal(ctx.elements.syncMergeBanner.hidden, true);
   assert.equal(vm.runInContext("confusionIdentityPending", ctx), false);
   assert.match(rollbackStatus, /元のキーで同期を再開しました/);
+});
+
+test("旧キーの切り替えは予約済みの PUT を元のキーへ送り、応答を待つ", async () => {
+  for (const failPut of [false, true]) {
+    const { ctx, states, requests } = legacySwitchSandbox();
+    await ctx.pushWordsnapState();
+    ctx.appState.words.push({ term: "unsent" });
+    ctx.scheduleSyncPush();
+    assert.equal(ctx.syncState.pushTimerWaitingForInterval, true);
+
+    const fetch = ctx.fetch;
+    let releasePut;
+    ctx.fetch = async (endpoint, options) => {
+      if (options.method === "PUT") await new Promise((resolve) => { releasePut = resolve; });
+      return fetch(endpoint, options);
+    };
+    ctx.failPut = failPut;
+    const switching = ctx.adoptForeignSyncId(FOREIGN);
+    await settle();
+    assert.equal(ctx.syncState.id, LEGACY);
+    assert.deepEqual(requests.map(([method]) => method), ["PUT"]);
+
+    releasePut();
+    await switching;
+    assert.deepEqual(requests.slice(1), [
+      ["PUT", LEGACY, ["keep", "unsent"]],
+      ["GET", FOREIGN, undefined],
+    ]);
+    if (!failPut) assert.deepEqual(states.get(LEGACY).words.map(({ term }) => term), ["keep", "unsent"]);
+    assert.deepEqual(ctx.appState.words.map(({ term }) => term), ["foreign"]);
+    await ctx.clock.advance(10000);
+    assert.equal(requests.length, 3);
+  }
 });
 
 test("旧キーの切り替えが成功したら、端末を置き換え、合流を選ぶまでは送信しない", async () => {

@@ -1542,6 +1542,7 @@ function persistPushSandbox() {
     extractFunction("persistAppStateCheckedOnce"),
     extractFunction("persistAppStateChecked"),
     extractFunction("scheduleSyncPush"),
+    extractFunction("reserveSyncPush"),
     extractFunction("pushWordsnapState"),
   ]);
   ctx.releasePut = () => releasePut();

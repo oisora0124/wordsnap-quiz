@@ -19969,6 +19969,7 @@ const syncState = {
   applyingRemote: false,
   pushTimer: 0,
   pushTimerWaitingForInterval: false,
+  pushTimerHeld: null,
   retryTimer: 0,
   pollTimer: 0,
   accessKey: "",
@@ -20268,8 +20269,10 @@ function resumeHeldSync() {
   // 保存成功後の予約は置き換える（同じ内容を二重に送らない）。
   window.clearTimeout(syncState.pushTimer);
   syncState.pushTimerWaitingForInterval = false;
+  syncState.pushTimerHeld = push.options.force || push.options.retryAttempt ? push : null;
   syncState.pushTimer = window.setTimeout(() => {
     syncState.pushTimer = 0;
+    syncState.pushTimerHeld = null;
     if (heldSyncTargetMatches(push)) pushWordsnapState(push.options);
   }, hidden ? 0 : 400);
 }
@@ -21381,6 +21384,8 @@ function bumpSyncRequestGen() {
   window.clearTimeout(syncState.pushTimer);
   window.clearTimeout(syncState.retryTimer);
   syncState.pushTimer = 0;
+  syncState.pushTimerWaitingForInterval = false;
+  syncState.pushTimerHeld = null;
   syncState.retryTimer = 0;
   syncState.pushQueued = false;
   syncState.pushHeld = null;
@@ -22290,6 +22295,7 @@ async function adoptV2Room(credential, { onBeforeReplace } = {}) {
       return;
     }
 
+    if (!onBeforeReplace && syncState.pushTimer && !(await flushPendingSyncPushBeforeSwitch())) return;
     // 置換前のこの端末の内容を「元に戻す」へ退避する（サーバー内容での置き換えと同じ保護。
     // 合流先を貼り間違えても、端末ローカルの単語が復元不能にならない）。
     const localSnapshot = snapshotState();
@@ -24471,13 +24477,20 @@ function scheduleSyncPush() {
   }
   window.clearTimeout(syncState.retryTimer);
   syncState.retryTimer = 0;
+  reserveSyncPush();
+}
+
+function reserveSyncPush() {
   // 変更は端末に保存され、未送信の世代も残るため、送信を遅らせても失われない。
-  const delay = Math.max(400, syncState.lastPushStartedAt + SYNC_PUSH_MIN_INTERVAL_MS - Date.now());
-  if (syncState.pushTimer && (delay > 400 || syncState.pushTimerWaitingForInterval)) return;
+  const delay = Math.min(SYNC_PUSH_MIN_INTERVAL_MS,
+    Math.max(400, syncState.lastPushStartedAt + SYNC_PUSH_MIN_INTERVAL_MS - Date.now()));
+  if (syncState.pushTimer && (delay > 400 || syncState.pushTimerWaitingForInterval || syncState.pushTimerHeld)) return;
   window.clearTimeout(syncState.pushTimer);
+  syncState.pushTimerHeld = null;
   syncState.pushTimerWaitingForInterval = delay > 400;
   syncState.pushTimer = window.setTimeout(() => {
     syncState.pushTimer = 0;
+    syncState.pushTimerWaitingForInterval = false;
     pushWordsnapState();
   }, delay);
 }
@@ -24488,7 +24501,17 @@ function flushPendingSyncPush() {
   if (!syncState.pushTimer) return;
   window.clearTimeout(syncState.pushTimer);
   syncState.pushTimer = 0;
-  pushWordsnapState();
+  syncState.pushTimerWaitingForInterval = false;
+  const held = syncState.pushTimerHeld;
+  syncState.pushTimerHeld = null;
+  if (!held || heldSyncTargetMatches(held)) return pushWordsnapState(held?.options);
+}
+
+async function flushPendingSyncPushBeforeSwitch() {
+  // 送信を待つ間に別の切り替えが先に確定した場合は、後から上書きしない。
+  const guard = { gen: syncState.requestGen, target: syncRequestRoute().expectedSyncId };
+  await flushPendingSyncPush();
+  return syncSendGuardHolds(guard);
 }
 
 function scheduleSyncRetry(requestGen, requestedId, retryAttempt) {
@@ -24546,6 +24569,12 @@ async function pushWordsnapState(options = {}) {
   const sentWordCount = appState?.words?.length || 0;
   try {
     // enrich除去＋（本番では）gzip圧縮した同期用ビューを送る（appState自体は送らない）
+    // 保存後の再開に必要な強制送信や再試行回数を失わないよう、その予約は残す。
+    if (syncState.pushTimer && !syncState.pushTimerHeld) {
+      window.clearTimeout(syncState.pushTimer);
+      syncState.pushTimer = 0;
+    }
+    syncState.pushTimerWaitingForInterval = false;
     syncState.lastPushStartedAt = Date.now();
     const result = await syncPutState(syncState.rev);
     syncState.rev = Number(result.stateRev) || syncState.rev;
@@ -24668,15 +24697,17 @@ async function pullWordsnapState(options = {}) {
     // サーバーの revision を正として採用する（巻き戻りにも追従できるよう Math.max にしない）。
     // 未変更応答なら remoteRev は現在値と同じなので影響はない。
     syncState.rev = remoteRev;
+    const reconnected = !syncState.connected;
     syncState.connected = true;
-    if (!options.silent && typeof confusionIdentityPending !== "undefined" && confusionIdentityPending) {
+    const identityPending = typeof confusionIdentityPending !== "undefined" && confusionIdentityPending;
+    if (!options.silent && identityPending) {
       setSyncStatus("サーバーから読み込みましたが、この端末の変更はまだ送っていません。");
     } else if (needsPush) {
-      if (!options.silent) {
-        window.clearTimeout(syncState.pushTimer);
-        syncState.pushTimer = 0;
-      }
       await pushWordsnapState({ force: true });
+    } else if (reconnected && !identityPending && syncState.dirtyGen > syncState.syncedGen &&
+               !syncState.pushTimer && !syncState.retryTimer && !syncState.pushing) {
+      // 取得失敗中に発火して送れなかった予約を、編集世代を進めずに立て直す。
+      reserveSyncPush();
     } else if (!options.silent) {
       setSyncStatus("✓ サーバーに保存済み（最新です）", "live");
     }
@@ -25108,16 +25139,6 @@ async function switchNativeV2ToForeignLegacy(foreignId, expectedRoomId) {
     return false;
   }
 
-  const previousRev = syncState.rev;
-  let previousSnapshot;
-  try {
-    previousSnapshot = snapshotState();
-  } catch {
-    setSyncBusy(false);
-    setSyncStatus("切り替え前のデータを保護できないため、切り替えを中止しました。", "error");
-    return false;
-  }
-  const previousWordCount = previousSnapshot.words.length;
   // 段階5-1: 退役から legacy ID の保存までの間、この端末のidentityは一時的に
   // 完全な不在に見える。その窓を claim で覆い、別タブに新規判定をさせない。
   const claimToken = await acquireIdentityClaim("switch");
@@ -25129,6 +25150,23 @@ async function switchNativeV2ToForeignLegacy(foreignId, expectedRoomId) {
     );
     return false;
   }
+  if (getActiveV2Credential()?.roomId !== expectedRoomId ||
+      (syncState.pushTimer && !(await flushPendingSyncPushBeforeSwitch()))) {
+    releaseIdentityClaim(claimToken);
+    setSyncBusy(false);
+    return false;
+  }
+  const previousRev = syncState.rev;
+  let previousSnapshot;
+  try {
+    previousSnapshot = snapshotState();
+  } catch {
+    releaseIdentityClaim(claimToken);
+    setSyncBusy(false);
+    setSyncStatus("切り替え前のデータを保護できないため、切り替えを中止しました。", "error");
+    return false;
+  }
+  const previousWordCount = previousSnapshot.words.length;
   stopSyncPolling();
   bumpSyncRequestGen();
 
@@ -25336,6 +25374,7 @@ async function issueNewSyncId() {
 // この間の同期（取得・送信・接続）を止める。待ちの途中でさらに別のキーへ切り替えたときは、
 // 最初の戻り先を引き継ぐ（読み込めていない途中のキーへ戻さない）。
 async function adoptForeignSyncId(newId) {
+  if (syncState.pushTimer && !(await flushPendingSyncPushBeforeSwitch())) return;
   const startRoute = syncRequestRoute();
   const origin = syncState.adoptInFlight?.origin || {
     oldId: startRoute.legacyId,
@@ -25347,11 +25386,7 @@ async function adoptForeignSyncId(newId) {
   // 前回の確認バナー・合流オファーは、新しい切り替えの開始で無効になる
   if (elements.syncSwitchBanner) elements.syncSwitchBanner.hidden = true;
   hideSyncMergeOffer();
-  // 元のキーで動いていた自動同期（ポーリング・保留中のpush）を止めてから切り替える
   stopSyncPolling();
-  window.clearTimeout(syncState.pushTimer);
-  syncState.pushTimer = 0; // 旧キー宛の保留pushを破棄（flush誤発火防止）
-  syncState.pushQueued = false;
   // 進行中の旧キーへのGET/PUTを中断し、遅れて届く応答が新キーへ混ざるのを防ぐ
   bumpSyncRequestGen();
   // 識別は先に新しいキーへ変わるが、画面のデータ（appState）は GET が返るまで前の利用者のまま。
