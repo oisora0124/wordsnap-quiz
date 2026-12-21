@@ -40,7 +40,7 @@ node tools/route.mjs stats
 
 | モード | 使いどころ | 既定ルート（Codex主軸・Claude最小） |
 |---|---|---|
-| A | 前例のない設計・未確定仕様を直接処理 | 直接処理は Astra（gpt-6.2-astra）、レビューは Sol（gpt-6.2-sol） |
+| A | 前例のない設計・未確定仕様を直接処理 | 直接処理は Astra（gpt-6.3-astra）、レビューは Sol（gpt-6.2-sol） |
 | B | 低〜中リスクの委任・量産 | 通常は Sol。`bulk: true` の場合は Luna（gpt-6-luna、予備は gpt-5.6-luna） |
 | C | 独立案の比較価値が高い | 第1案は Sol、第2案は Luna、比較審査は Astra |
 | D | 高リスクだが仕様は明確 | 作成は Astra、差分レビューは Sol |
