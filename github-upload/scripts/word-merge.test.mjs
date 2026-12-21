@@ -87,6 +87,8 @@ function makeWordRuntime() {
     extractFunction("sanitizeDeletions"),
     extractFunction("trashKeyForWord"),
     extractFunction("sanitizeTrash"),
+    extractFunction("sanitizeTrashPurges"),
+    extractFunction("mergeTrashPurges"),
     extractFunction("wordAddedMs"),
     extractFunction("wordProgressMs"),
     extractFunction("deletionKeyForWord"),

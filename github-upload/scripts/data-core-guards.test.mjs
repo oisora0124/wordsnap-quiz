@@ -142,6 +142,8 @@ const COMMON = [
   extractFunction("sanitizeDeletions"),
   extractFunction("trashKeyForWord"),
   extractFunction("sanitizeTrash"),
+  extractFunction("sanitizeTrashPurges"),
+  extractFunction("mergeTrashPurges"),
   extractFunction("wordAddedMs"),
   extractFunction("wordProgressMs"),
   extractFunction("deletionKeyForWord"),
@@ -252,6 +254,24 @@ test("元に戻す: 何も変わっていなければ従来どおり戻る", asy
   const a = u.getState().words.find((w) => w.id === "a");
   assert.ok(Date.parse(a.addedAt) > NOW, "墓標より新しい追加時刻にする");
   assert.equal(a.progressUpdatedAt, 0, "学習の更新時刻は触らない（作問時の変更検知に使うため）");
+});
+
+test("元に戻す: 控えのあとに同期で受け取った完全削除の記録を失わず、その項目をゴミ箱に戻さない", async () => {
+  const u = undoSandbox();
+  const state = baseState();
+  state.trash = [{ id: "t1", word: W("c", "cat", "ねこ", "d1"), deletedAt: NOW - 1000 }];
+  u.setState(state);
+  const snapshot = u.snapshotState();
+  u.getState().words = u.getState().words.filter((w) => w.id !== "a");
+  u.getState().deletions["d1 apple"] = NOW;
+  u.offerUndo(snapshot);
+  // 別の端末で cat を完全削除した記録だけが同期で届いた（取り消しの指紋は変わらない）
+  u.getState().trashPurges = { "d1:cat": NOW - 1000 };
+  await u.performUndo();
+  assert.equal(u.status().at(-1), "元に戻しました。");
+  assert.equal(u.getState().words.length, 2, "削除が戻っていない");
+  assert.equal(u.getState().trashPurges["d1:cat"], NOW - 1000, "受け取った完全削除の記録が消えた");
+  assert.equal(u.getState().trash.some((e) => e.word.term === "cat"), false, "完全削除した項目がゴミ箱に戻った");
 });
 
 test("元に戻す: 取り込み直後の語（既定値の無い項目がある）でも、再読込のあとに戻せる", async () => {
@@ -767,25 +787,8 @@ test("単語帳の新規作成: 表示が切り替わるので選択を捨てる
 // ============================================================================
 // 4. JSON読み込み
 // ============================================================================
-test("JSON読み込み（確定）: 置換前の墓標を引き継ぎ、戻した語は墓標に負けないようにし、二重押しを防ぐ", () => {
+function jsonReplaceSandbox(current, imported) {
   const body = extractHandlerBody('elements.importConfirmButton?.addEventListener("click", async () => {');
-  assert.match(body, /if \(importConfirmBusy\) return;/);
-  assert.match(body, /const previousDeletions = appState\.deletions \|\| \{\};/);
-  assert.match(body, /for \(const word of appState\.words\) reviveAgainstDeletion\(word\);/);
-  assert.match(body, /appState = consolidateSameNameDecks\(normalizeState\(imported\)\);/);
-  assert.match(body, /finally \{[\s\S]*importConfirmBusy = false;/);
-  const current = {
-    words: [W("k", "kept", "残る", "d1"), W("g", "gone", "消える", "d1")],
-    decks: [{ id: "d1", name: "A", updatedAt: 0 }],
-    deletions: { "d1 old": NOW - 1000, "d1 apple": NOW }, // apple は削除済み（バックアップには入っている）
-    trash: [{ id: "trash-1", word: W("c", "cat", "猫", "d1"), deletedAt: NOW - 1000 }],
-  };
-  const imported = {
-    words: [W("k", "kept", "残る", "d1"), W("p", "apple", "りんご", "d1")],
-    decks: [{ id: "d1", name: "A", updatedAt: 0 }],
-    deletions: { "d1 stale": NOW - 5000 },
-    trash: [{ id: "trash-1", word: W("d", "dog", "犬", "d1"), deletedAt: NOW - 2000 }],
-  };
   const pieces = [
     ...COMMON,
     `let appState = ${JSON.stringify(current)};`,
@@ -804,7 +807,6 @@ test("JSON読み込み（確定）: 置換前の墓標を引き継ぎ、戻し�
     "function renderAll() {}",
     "function offerUndo() { __undo += 1; }",
     "function snapshotState() { return JSON.parse(JSON.stringify(appState)); }",
-    "function normalizeState(s) { const c = JSON.parse(JSON.stringify(s)); c.deletions = c.deletions || {}; return c; }",
     "function invalidatePersonalFactorCache() {}",
     "function trackUsage() {}",
     "function getActiveV2Credential() { return null; }",
@@ -818,7 +820,28 @@ test("JSON読み込み（確定）: 置換前の墓標を引き継ぎ、戻し�
   ];
   const sandbox = {};
   new Script(pieces.join("\n\n"), { filename: "data-core-import.js" }).runInNewContext(sandbox);
-  const j = sandbox.__j;
+  return { ...sandbox.__j, body };
+}
+
+test("JSON読み込み（確定）: 置換前の墓標を引き継ぎ、戻した語は墓標に負けないようにし、二重押しを防ぐ", () => {
+  const current = {
+    words: [W("k", "kept", "残る", "d1"), W("g", "gone", "消える", "d1")],
+    decks: [{ id: "d1", name: "A", updatedAt: 0 }],
+    deletions: { "d1 old": NOW - 1000, "d1 apple": NOW }, // apple は削除済み（バックアップには入っている）
+    trash: [{ id: "trash-1", word: W("c", "cat", "猫", "d1"), deletedAt: NOW - 1000 }],
+  };
+  const imported = {
+    words: [W("k", "kept", "残る", "d1"), W("p", "apple", "りんご", "d1")],
+    decks: [{ id: "d1", name: "A", updatedAt: 0 }],
+    deletions: { "d1 stale": NOW - 5000 },
+    trash: [{ id: "trash-1", word: W("d", "dog", "犬", "d1"), deletedAt: NOW - 2000 }],
+  };
+  const j = jsonReplaceSandbox(current, imported);
+  assert.match(j.body, /if \(importConfirmBusy\) return;/);
+  assert.match(j.body, /const previousDeletions = appState\.deletions \|\| \{\};/);
+  assert.match(j.body, /for \(const word of appState\.words\) reviveAgainstDeletion\(word\);/);
+  assert.match(j.body, /appState = consolidateSameNameDecks\(normalizeState\(imported\)\);/);
+  assert.match(j.body, /finally \{[\s\S]*importConfirmBusy = false;/);
   return j.run().then(() => {
     const st = j.state();
     assert.equal(st.words.length, 2);
@@ -839,6 +862,30 @@ test("JSON読み込み（確定）: 置換前の墓標を引き継ぎ、戻し�
     assert.equal(j.hidden(), 1);
     assert.equal(j.button.disabled, false, "処理後は押せる状態に戻す");
   });
+});
+
+test("JSON置き換えで同名単語帳の完全削除記録を統合し、両側の古いゴミ箱項目を除く", async () => {
+  const current = {
+    words: [],
+    decks: [{ id: "d1", name: "A" }],
+    trashPurges: { "d1:bank": NOW, "d1:cat": NOW - 2000, "d1:dog": NOW },
+    trash: [
+      { id: "t-cat", word: W("c", "cat", "猫", "d1"), deletedAt: NOW - 1000 },
+      { id: "t-dog", word: W("d", "dog", "犬", "d1"), deletedAt: NOW + 1 },
+    ],
+  };
+  const imported = {
+    words: [],
+    decks: [{ id: "d2", name: " a " }],
+    trashPurges: { "d2:bank": NOW - 2000, "d2:cat": NOW - 1000 },
+    trash: [{ id: "t-bank", word: W("b", "bank", "銀行", "d2"), deletedAt: NOW - 1000 }],
+  };
+  const j = jsonReplaceSandbox(current, imported);
+  await j.run();
+  assert.deepEqual({ ...j.state().trashPurges }, { "d2:bank": NOW, "d2:cat": NOW - 1000, "d2:dog": NOW });
+  assert.deepEqual(Array.from(j.state().trash, ({ word, deletedAt }) => [word.deckId, word.term, deletedAt]), [
+    ["d2", "dog", NOW + 1],
+  ]);
 });
 
 test("JSON読み込み（選択）: 世代番号で最後に選んだファイルだけを採用し、件数は正規化後の数を出す", () => {
@@ -944,6 +991,230 @@ test("削除済み: 同じ id が別の語に付いていたら振り直す（�
   const mixedIds = Array.from(mixed, (e) => e.id);
   assert.ok(mixedIds.every((id) => typeof id === "string"), "id は文字列にそろえる");
   assert.equal(new Set(mixedIds).size, 2);
+});
+
+function trashPurgeSandbox(initial, now = NOW) {
+  const pieces = [
+    ...COMMON,
+    "let appState = initial, saved;",
+    "const elements = { trashEmptyButton: {} };",
+    "const armDangerButton = (button) => button.confirmed;",
+    "const saveState = () => { saved = JSON.parse(JSON.stringify(appState)); };",
+    "const setStatus = () => {};",
+    "const focusTrashActionAfterRemoval = () => {};",
+    extractFunction("mergeStreaks"),
+    extractFunction("mergeTrashEntries"),
+    extractFunction("mergeAppStates"),
+    extractFunction("stateSignature"),
+    extractFunction("addWordToTrash"),
+    extractFunction("recordTrashPurges"),
+    extractFunction("permanentlyDeleteTrash"),
+    extractFunction("emptyTrash"),
+    "globalThis.__t = { normalizeState, mergeAppStates, consolidateSameNameDecks, stateSignature," +
+      " addWordToTrash, permanentlyDeleteTrash, emptyTrash, elements, state: () => appState, saved: () => saved };",
+  ];
+  const sandbox = { initial, Date: class extends Date { static now() { return now; } } };
+  new Script(pieces.join("\n\n"), { filename: "data-core-trash-purge.js" }).runInNewContext(sandbox);
+  return sandbox.__t;
+}
+
+test("完全削除を両方向に同期し、既存の単語・削除記録・学習履歴を保つ", () => {
+  const deletions = { "d1 bank": NOW - 10 };
+  const old = {
+    decks: [{ id: "d1", name: "A" }],
+    words: [W("a", "apple", "りんご", "d1", {
+      stats: { correct: 1, wrong: 0 },
+      history: [{ at: iso(NOW - 100), correct: true }],
+      learning: { status: "review", srsStage: 2, nextReviewAt: NOW + 100 },
+    })],
+    deletions,
+    trash: [{ id: "t1", word: W("b", "bank", "銀行", "d1"), deletedAt: NOW }],
+  };
+  const t = trashPurgeSandbox({ ...old, trashPurges: { "d1:apple": NOW } });
+  t.permanentlyDeleteTrash("t1", {});
+  assert.equal(t.saved(), undefined);
+  t.permanentlyDeleteTrash("t1", { confirmed: true });
+  const purged = t.saved();
+  assert.equal(purged.trashPurges["d1:bank"], NOW);
+  assert.equal(purged.trash.length, 0);
+  const legacy = t.normalizeState(old);
+  assert.equal(legacy.trash.length, 1);
+  const legacyMerge = t.mergeAppStates(old, old);
+  for (const [local, remote] of [[purged, old], [old, purged]]) {
+    const merged = t.mergeAppStates(local, remote);
+    assert.equal(merged.trash.length, 0);
+    assert.deepEqual({ ...merged.trashPurges }, { ...purged.trashPurges });
+    assert.deepEqual({ ...merged.deletions }, deletions);
+    assert.deepEqual(merged.words, legacyMerge.words);
+    assert.equal(t.normalizeState({ ...old, trashPurges: merged.trashPurges }).trash.length, 0);
+    assert.notEqual(t.stateSignature(merged), t.stateSignature({ ...merged, trashPurges: {} }));
+  }
+});
+
+test("両端末から消えた単語帳のゴミ箱項目は完全削除後にどちらの同期でも戻らない", () => {
+  const old = {
+    decks: [{ id: "d1", name: "A" }],
+    words: [],
+    trash: [{ id: "t1", word: W("b", "bank", "銀行", "d2"), deletedAt: NOW }],
+  };
+  const t = trashPurgeSandbox({ ...old });
+  t.permanentlyDeleteTrash("t1", { confirmed: true });
+  const purged = t.saved();
+  assert.deepEqual({ ...purged.trashPurges }, { "d2:bank": NOW });
+  for (const [first, second] of [[purged, old], [old, purged]]) {
+    assert.equal(t.mergeAppStates(first, second).trash.length, 0);
+  }
+});
+
+test("消えた単語帳の完全削除記録が別の単語帳の同じ語に及ばない", () => {
+  const entry = { id: "t1", word: W("b", "bank", "銀行", "d1"), deletedAt: NOW };
+  const local = { decks: [{ id: "d1", name: "A" }], words: [], trash: [entry] };
+  const remote = { decks: local.decks, words: [], trashPurges: { "d2:bank": NOW } };
+  const t = trashPurgeSandbox(local);
+  for (const [first, second] of [[local, remote], [remote, local]]) {
+    const merged = t.mergeAppStates(first, second);
+    assert.deepEqual({ ...merged.trashPurges }, { "d2:bank": NOW });
+    assert.deepEqual(Array.from(merged.trash, (item) => item.id), ["t1"]);
+  }
+});
+
+test("時計が5分進んだ端末で完全削除しても2分後の再削除は再読み込みと同期で残る", () => {
+  const minute = 60 * 1000;
+  const word = W("b", "bank", "銀行", "d1");
+  const old = {
+    decks: [{ id: "d1", name: "A" }],
+    words: [],
+    trash: [{ id: "t1", word, deletedAt: NOW - minute }],
+  };
+  const a = trashPurgeSandbox({ ...old }, NOW + 5 * minute);
+  a.permanentlyDeleteTrash("t1", { confirmed: true });
+
+  const b = trashPurgeSandbox({ ...old }, NOW + 2 * minute);
+  b.addWordToTrash(word);
+  const reloadedA = b.normalizeState(a.saved());
+  const reloadedB = b.normalizeState(JSON.parse(JSON.stringify(b.state())));
+  for (const [first, second] of [[reloadedA, reloadedB], [reloadedB, reloadedA]]) {
+    const merged = b.mergeAppStates(first, second);
+    const reloaded = b.normalizeState(JSON.parse(JSON.stringify(merged)));
+    assert.deepEqual(Array.from(reloaded.trash, (item) => [item.word.term, item.deletedAt]), [["bank", NOW + 2 * minute]]);
+    assert.equal(reloaded.trashPurges["d1:bank"], old.trash[0].deletedAt);
+  }
+});
+
+test("全データ削除で完全削除の記録を引き継ぎ、同期で古いゴミ箱項目が戻らない", () => {
+  const deck = { id: "d1", name: "A" };
+  const current = {
+    decks: [deck],
+    words: [W("c", "cat", "猫", "d1")],
+    trash: [{ id: "t-dog", word: W("d", "dog", "犬", "d1"), deletedAt: NOW - 500 }],
+    trashPurges: { "d1:bank": NOW - 1000 },
+  };
+  const body = extractHandlerBody('elements.clearAllButton.addEventListener("click", () => {');
+  const pieces = [
+    ...COMMON,
+    "let appState = initial, saved;",
+    "let candidates, candidateVisibleCount, reviewSession, reviewResult, flashcardSession;",
+    "let flashcardRevealed, quizStarted, currentQuiz;",
+    "const CANDIDATE_PAGE_SIZE = 10;",
+    "const elements = { clearAllButton: {} };",
+    "const armDangerButton = () => true;",
+    "const snapshotState = () => JSON.parse(JSON.stringify(appState));",
+    "const clearAutoNextTimer = () => {}, stopQuizTimer = () => {}, offerUndo = () => {}, setStatus = () => {};",
+    "const saveState = () => { saved = snapshotState(); };",
+    `(() => ${body})();`,
+    "globalThis.saved = saved;",
+  ];
+  const sandbox = { initial: current, Date: class extends Date { static now() { return NOW; } } };
+  new Script(pieces.join("\n\n"), { filename: "data-core-clear-all.js" }).runInNewContext(sandbox);
+  const saved = sandbox.saved;
+  assert.deepEqual({ ...saved.trashPurges }, current.trashPurges);
+  assert.equal(saved.words.length, 0);
+  assert.equal(saved.deletions["d1 cat"], NOW);
+  const remote = {
+    decks: [deck],
+    words: [],
+    trash: [{ id: "t-bank", word: W("b", "bank", "銀行", "d1"), deletedAt: NOW - 1000 }],
+  };
+  const t = trashPurgeSandbox(saved);
+  const merged = t.mergeAppStates(saved, remote);
+  assert.deepEqual(Array.from(merged.trash, (item) => item.word.term), ["cat", "dog"]);
+});
+
+test("ゴミ箱の全消去は最大時刻を保存し、後から削除した同じ語は残す", () => {
+  const trash = [
+    { id: "t1", word: W("a", "apple", "りんご", "d1"), deletedAt: NOW + 10 },
+    { id: "t2", word: W("b", "bank", "銀行", "d1"), deletedAt: NOW + 5 },
+    { id: "t3", word: W("c", "cat", "猫", "d1"), deletedAt: NOW - 5 },
+  ];
+  const old = {
+    decks: [{ id: "d1", name: "A" }],
+    words: [],
+    trashPurges: { "d1:apple": NOW + 20 },
+    trash,
+  };
+  const t = trashPurgeSandbox(old);
+  t.emptyTrash();
+  assert.equal(t.saved(), undefined);
+  t.elements.trashEmptyButton.confirmed = true;
+  t.emptyTrash();
+  const purged = t.saved();
+  assert.equal(purged.trash.length, 0);
+  assert.deepEqual({ ...purged.trashPurges }, { "d1:apple": NOW + 20, "d1:bank": NOW + 5, "d1:cat": NOW - 5 });
+  t.addWordToTrash(trash[0].word, NOW + 21);
+  const later = t.normalizeState({
+    ...t.state(),
+    trashPurges: undefined,
+    trash: [...t.state().trash, ...trash.slice(1)],
+  });
+  const merged = t.mergeAppStates(t.normalizeState(purged), later, { normalized: true });
+  assert.deepEqual(Array.from(merged.trash, (entry) => [entry.word.term, entry.deletedAt]), [["apple", NOW + 21]]);
+});
+
+test("完全削除の記録を同名単語帳の統合と同期で代表IDへ寄せる", () => {
+  const d1 = { id: "d1", name: "A" };
+  const d2 = { id: "d2", name: "a" };
+  const d3 = { id: "d3", name: "B" };
+  const oldEntry = { id: "t1", word: W("a", "time: zone", "時間帯", "d1"), deletedAt: NOW - 5 };
+  const otherEntry = { id: "t2", word: { ...oldEntry.word, deckId: "d3" }, deletedAt: NOW - 5 };
+  const local = { decks: [d1, d3], words: [], trash: [oldEntry, otherEntry], trashPurges: { "d1:time: zone": NOW - 10 } };
+  const remote = { decks: [d2], words: [], trashPurges: { "d2:time: zone": NOW } };
+  const t = trashPurgeSandbox(local);
+  const consolidated = t.consolidateSameNameDecks(t.normalizeState({
+    ...local,
+    decks: [d1, d2, d3],
+    trashPurges: { ...local.trashPurges, ...remote.trashPurges },
+  }));
+  assert.deepEqual({ ...consolidated.trashPurges }, { "d1:time: zone": NOW });
+  assert.deepEqual(Array.from(consolidated.trash, (entry) => entry.id), ["t2"]);
+  for (const [first, second, id] of [[local, remote, "d1"], [remote, local, "d2"]]) {
+    const merged = t.mergeAppStates(first, second);
+    assert.deepEqual({ ...merged.trashPurges }, { [`${id}:time: zone`]: NOW });
+    assert.deepEqual(Array.from(merged.trash, (entry) => entry.id), ["t2"]);
+  }
+});
+
+test("完全削除の記録は30日・未来1日の範囲に限り、旧状態も読み込める", () => {
+  const day = 86400000;
+  const old = { decks: [{ id: "d1", name: "A" }], words: [] };
+  const t = trashPurgeSandbox(old);
+  const raw = {
+    "d1:old": NOW - 30 * day - 1,
+    "d1:cutoff": NOW - 30 * day,
+    "d1:future": NOW + day + 1,
+    "d1:limit": NOW + day,
+    "d1:string": String(NOW),
+    "d1:zero": 0,
+  };
+  const valid = { "d1:cutoff": NOW - 30 * day, "d1:limit": NOW + day };
+  const normalized = t.normalizeState({ ...old, trashPurges: raw });
+  assert.deepEqual({ ...normalized.trashPurges }, valid);
+  for (const trashPurges of [undefined, null, "bad", [NOW]]) {
+    assert.deepEqual({ ...t.normalizeState({ ...old, trashPurges }).trashPurges }, {});
+  }
+  const merged = t.mergeAppStates(
+    t.normalizeState(old), { ...normalized, trashPurges: raw }, { normalized: true },
+  );
+  assert.deepEqual({ ...merged.trashPurges }, valid);
 });
 
 // ============================================================================
@@ -1599,7 +1870,7 @@ test("JSON の置き換え読み込み: ゴミ箱を引き継ぎ、保存を確�
   const start = html.indexOf('elements.importConfirmButton?.addEventListener("click", async () => {');
   const body = html.slice(start, html.indexOf("\n});\n", start));
   assert.match(body, /const previousTrash = appState\.trash \|\| \[\];/);
-  assert.match(body, /appState\.trash = mergeTrashEntries\(\[appState\.trash \|\| \[\], previousTrash\], remapDeck\);/, "置換前のゴミ箱を墓標と同じ対応表で引き継ぐ");
+  assert.match(body, /appState\.trash = mergeTrashEntries\(\[appState\.trash \|\| \[\], previousTrash\], remapDeck\)/, "置換前のゴミ箱を墓標と同じ対応表で引き継ぐ");
   const saveAt = body.indexOf("const saving = persistAppStateChecked();");
   const awaitAt = body.indexOf("await saving;");
   assert.ok(saveAt > 0 && awaitAt > saveAt, "保存を確かめる");
