@@ -113,3 +113,62 @@ test("burstSparks は動きを減らす設定なら火花を追加しない", ()
   });
   assert.equal(appended, 0);
 });
+
+test("updateStreakOnAnswer は日数が増えたときだけバッジを動かす", () => {
+  const today = new Date();
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  const dateKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  const classes = new Set();
+  let bumpAdds = 0;
+  const badge = {
+    offsetWidth: 10,
+    classList: {
+      add: (name) => { if (name === "streak-bump") bumpAdds += 1; classes.add(name); },
+      remove: (name) => classes.delete(name),
+    },
+  };
+  const context = {
+    appState: { streak: { count: 4, last: dateKey(yesterday), best: 4 } },
+    elements: { streakBadge: badge },
+    renderStreakBadge() {},
+  };
+  new vm.Script(`${extractFunction("localDateString")}\n${extractFunction("normalizeStreak")}\n${extractFunction("updateStreakOnAnswer")}`).runInNewContext(context);
+  context.updateStreakOnAnswer();
+  assert.equal(context.appState.streak.count, 5);
+  assert.ok(classes.has("streak-bump"), "日数が増えた初回の回答でクラスを付ける");
+  assert.equal(bumpAdds, 1);
+  context.updateStreakOnAnswer();
+  assert.equal(context.appState.streak.count, 5);
+  assert.equal(bumpAdds, 1, "同日の2回目はクラスを付け直さない");
+});
+
+test("openStreakPanel は視差効果を減らす設定では stats-enter を付けない", () => {
+  const classes = new Set();
+  const panel = { hidden: true, scrollIntoView() {} };
+  const grid = {
+    classList: { add: (name) => classes.add(name), remove: (name) => classes.delete(name) },
+    querySelectorAll: () => [],
+  };
+  const context = {
+    elements: { streakPanel: panel, streakBadge: { setAttribute() {} }, statsGrid: grid },
+    trackUsage() {},
+    localDateString: () => "2026-12-22",
+    renderStreakBadge() {},
+    renderStreakCalendar() {},
+    prefersReducedMotion: () => true,
+    statsDeckIds: new Set(),
+    statsFilterOpen: false,
+    statsCefrGuideOpen: false,
+    statsFilter: { dataset: {} },
+    clearTimeout() {},
+    setTimeout() { assert.fail("動きを減らす設定ではタイマーを作らない"); },
+  };
+  new vm.Script(`let statsEnterTimer = 0;\n${extractFunction("openStreakPanel")}`).runInNewContext(context);
+  context.openStreakPanel();
+  assert.equal(panel.hidden, false);
+  assert.ok(!classes.has("stats-enter"));
+});
+
+test("7日平均の polyline に pathLength=1 がある", () => {
+  assert.match(html, /<polyline\b[^>]*\bpathLength="1"[^>]*vector-effect="non-scaling-stroke"/);
+});
