@@ -36,10 +36,11 @@ const settle = async () => { for (let i = 0; i < 10; i += 1) await new Promise((
 
 // 遅延と取り消しを再現する偽の時計
 function fakeClock() {
-  let now = 0;
+  let now = 20000;
   let seq = 0;
   const pending = new Map();
   return {
+    now: () => now,
     pending,
     setTimeout: (fn, ms = 0) => { seq += 1; pending.set(seq, { at: now + (Number(ms) || 0), fn }); return seq; },
     clearTimeout: (id) => { pending.delete(id); },
@@ -77,9 +78,11 @@ function sandbox() {
     syncState: {
       connected: true, pushing: false, pulling: false, rev: 3, dirtyGen: 0, syncedGen: 0, requestGen: 0,
       pushQueued: false, pushTimer: 0, retryTimer: 0, applyingRemote: false, abortControllers: new Set(),
+      lastPushStartedAt: 0, pushTimerWaitingForInterval: false,
       persistInFlight: 0, persistEditGen: 0, syncedEditGen: 0, checkedPersistInFlight: 0, pushHeld: null, pullHeld: null,
       id: "",
     },
+    Date: class extends Date { static now() { return clock.now(); } },
     window: { setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout },
     document: { visibilityState: "visible" },
     STORAGE_KEY: "state",
@@ -157,10 +160,12 @@ function sandbox() {
   vm.createContext(ctx);
   vm.runInContext([
     "let storageWriteGeneration = 0;",
+    html.match(/^const SYNC_PUSH_MIN_INTERVAL_MS = .*;$/m)[0],
     ...[
       "beginLocalPersist", "endLocalPersist", "persistAppStateCheckedOnce", "persistAppStateChecked",
       "holdSyncPush", "holdSyncPull", "heldSyncTargetMatches", "resumeHeldSync",
-      "scheduleSyncPush", "scheduleSyncRetry", "pushWordsnapState", "pullWordsnapState", "bumpSyncRequestGen",
+      "scheduleSyncPush", "reserveSyncPush", "flushPendingSyncPush", "flushPendingSyncPushBeforeSwitch",
+      "scheduleSyncRetry", "pushWordsnapState", "pullWordsnapState", "bumpSyncRequestGen",
       "forcePushOverwrite", "restoreFromRevision", "restoreNativeV2AfterFailedLegacySwitch",
     ].map(extractFunction),
   ].join("\n"), ctx);
@@ -188,10 +193,11 @@ async function queuedDuringSave(ctx) {
   ctx.appState.words.push({ term: "earlier-edit" });
   ctx.scheduleSyncPush();
   assert.equal(ctx.syncState.pushQueued, true);
+  await ctx.clock.advance(1000);
   const imp = importReplace(ctx);
   ctx.holdPut = false;
   ctx.releasePut();
-  await ctx.clock.advance(1000); // 保存が長くかかる間に pushQueued の再送予約（400ms）が発火する
+  await ctx.clock.advance(9000);
   return imp;
 }
 
@@ -248,21 +254,26 @@ for (const [name, setup] of [["(a)", queuedDuringSave], ["(b)", retryDuringSave]
   });
 }
 
-test("(d) 保存が無い通常の編集・PUT 中の編集・pull・409 の合流は従来どおり", async () => {
+test("(d) PUT 中の編集は送信開始から 10 秒後に再送し、pull・409 は合流後に送る", async () => {
   const ctx = sandbox();
   ctx.scheduleSyncPush();
   await ctx.clock.advance(399);
-  assert.equal(ctx.puts.length, 0, "送信の間隔 400ms は変えない");
+  assert.equal(ctx.puts.length, 0, "初回の編集は 400ms 待つ");
   await ctx.clock.advance(1);
   assert.equal(ctx.puts.length, 1, "編集は 1 回送る");
 
   ctx.holdPut = true;
   ctx.pushWordsnapState();
-  await settle();
+  await ctx.clock.advance(3000);
   ctx.scheduleSyncPush();
+  assert.equal(ctx.syncState.pushQueued, true);
+  assert.equal(ctx.syncState.pushTimer, 0);
   ctx.holdPut = false;
   ctx.releasePut();
-  await ctx.clock.advance(400);
+  await ctx.clock.advance(6999);
+  assert.equal(ctx.syncState.pushQueued, false);
+  assert.equal(ctx.puts.length, 2);
+  await ctx.clock.advance(1);
   assert.equal(ctx.puts.length, 3, "PUT 中の編集は応答後に送り直す");
 
   ctx.server.state.words.push({ term: "other-device" });
@@ -277,6 +288,131 @@ test("(d) 保存が無い通常の編集・PUT 中の編集・pull・409 の合�
   assert.equal(ctx.syncState.pushHeld, null);
   assert.equal(ctx.syncState.pullHeld, null);
   assert.equal(ctx.clock.pending.size, 0);
+});
+
+test("前回の送信から間隔が空いた後の変更は 400ms で送る", async () => {
+  const ctx = sandbox();
+  await ctx.pushWordsnapState();
+  await ctx.clock.advance(15000);
+  ctx.scheduleSyncPush();
+  await ctx.clock.advance(399);
+  assert.equal(ctx.puts.length, 1);
+  await ctx.clock.advance(1);
+  assert.equal(ctx.puts.length, 2);
+});
+
+test("連続変更は前回の送信開始から 10 秒後にまとめて 1 回送る", async () => {
+  const ctx = sandbox();
+  await ctx.pushWordsnapState();
+  assert.equal(ctx.syncState.lastPushStartedAt, ctx.clock.now());
+  for (const [elapsed, term] of [[100, "one"], [2900, "two"], [3000, "three"], [3900, "four"]]) {
+    await ctx.clock.advance(elapsed);
+    ctx.appState.words.push({ term });
+    ctx.scheduleSyncPush();
+  }
+  await ctx.clock.advance(99);
+  assert.equal(ctx.puts.length, 1);
+  assert.ok(ctx.syncState.dirtyGen > ctx.syncState.syncedGen);
+  await ctx.clock.advance(1);
+  assert.deepEqual(ctx.puts[1]?.body.words, ctx.appState.words);
+  assert.equal(ctx.syncState.syncedGen, ctx.syncState.dirtyGen);
+  await ctx.clock.advance(10000);
+  assert.equal(ctx.puts.length, 2);
+});
+
+test("間隔待ちでも flushPendingSyncPush はすぐに送る", async () => {
+  const ctx = sandbox();
+  await ctx.pushWordsnapState();
+  ctx.appState.words.push({ term: "before-hide" });
+  ctx.scheduleSyncPush();
+  await ctx.clock.advance(1000);
+  assert.equal(ctx.puts.length, 1);
+  ctx.flushPendingSyncPush();
+  assert.equal(ctx.puts.length, 2);
+  assert.deepEqual(ctx.puts[1].body.words, ctx.appState.words);
+  assert.equal(ctx.clock.pending.size, 0);
+  await ctx.clock.advance(10000);
+  assert.equal(ctx.puts.length, 2);
+});
+
+test("時計が戻っても送信の予約は最長 10 秒で発火する", async () => {
+  const ctx = sandbox();
+  await ctx.pushWordsnapState();
+  await ctx.clock.advance(-30000);
+  ctx.scheduleSyncPush();
+  await ctx.clock.advance(9999);
+  assert.equal(ctx.puts.length, 1);
+  await ctx.clock.advance(1);
+  assert.equal(ctx.puts.length, 2);
+});
+
+test("取得失敗で消えた送信予約は、版が同じでも接続回復時に立て直す", async () => {
+  const ctx = sandbox();
+  await ctx.pushWordsnapState();
+  ctx.appState.words.push({ term: "unsent" });
+  ctx.scheduleSyncPush();
+  const dirtyGen = ctx.syncState.dirtyGen;
+  ctx.syncRequest = async () => { throw service503(); };
+  await ctx.pullWordsnapState({ silent: true });
+  assert.equal(ctx.syncState.connected, false);
+  await ctx.clock.advance(10000);
+  assert.equal(ctx.syncState.pushTimer, 0);
+  assert.equal(ctx.puts.length, 1);
+
+  ctx.syncRequest = async () => ({ stateRev: ctx.server.rev, state: null });
+  await ctx.pullWordsnapState({ silent: true });
+  assert.equal(ctx.syncState.connected, true);
+  assert.equal(ctx.syncState.dirtyGen, dirtyGen);
+  await ctx.clock.advance(399);
+  assert.equal(ctx.puts.length, 1);
+  await ctx.clock.advance(1);
+  assert.deepEqual(ctx.puts[1]?.body.words, ctx.appState.words);
+  assert.equal(ctx.syncState.syncedGen, dirtyGen);
+});
+
+test("定期取得の合流で PUT を始めたら通常の送信予約を取り消す", async () => {
+  const ctx = sandbox();
+  await ctx.pushWordsnapState();
+  ctx.appState.words.push({ term: "local" });
+  ctx.scheduleSyncPush();
+  assert.equal(ctx.syncState.pushTimerWaitingForInterval, true);
+  ctx.server.rev += 1;
+  ctx.server.state.words.push({ term: "remote" });
+
+  assert.equal(await ctx.pullWordsnapState({ silent: true }), true);
+  assert.deepEqual(ctx.puts[1]?.body.words.map(({ term }) => term), ["keep", "local", "remote"]);
+  assert.equal(ctx.syncState.pushTimer, 0);
+  assert.equal(ctx.syncState.pushTimerWaitingForInterval, false);
+  await ctx.clock.advance(10000);
+  assert.equal(ctx.puts.length, 2);
+});
+
+test("PUT を始めても保存後の強制送信と再試行回数を持つ予約は残す", async () => {
+  const ctx = sandbox();
+  ctx.holdSyncPush({ force: true, retryAttempt: 2 }, ROOM);
+  ctx.resumeHeldSync();
+  const timer = ctx.syncState.pushTimer;
+  await ctx.pushWordsnapState();
+  assert.equal(ctx.syncState.pushTimer, timer);
+  ctx.syncState.connected = false;
+  ctx.putErrors.push(service503());
+  await ctx.clock.advance(400);
+  assert.equal(ctx.puts.length, 2);
+  assert.equal(ctx.clock.pending.size, 0);
+});
+
+test("同期先がない場合や未接続の場合は送信を予約しない", async () => {
+  for (const [connected, route] of [[true, ""], [false, ROOM]]) {
+    const ctx = sandbox();
+    ctx.syncState.connected = connected;
+    ctx.route = route;
+    ctx.scheduleSyncPush();
+    ctx.flushPendingSyncPush();
+    assert.equal(ctx.clock.pending.size, 0);
+    assert.equal(ctx.puts.length, 0);
+    assert.equal(ctx.syncState.lastPushStartedAt, 0);
+    assert.equal(ctx.syncState.dirtyGen, 1);
+  }
 });
 
 test("(e) 保存待ちの間の pull・409 は合流せず、取り消しの後に合流する（他端末の変更を同期先から消さない）", async () => {
@@ -594,6 +730,39 @@ test("旧キーの切り替え先を取得できなければ元へ戻り、手�
   assert.equal(ctx.elements.syncMergeBanner.hidden, true);
   assert.equal(vm.runInContext("confusionIdentityPending", ctx), false);
   assert.match(rollbackStatus, /元のキーで同期を再開しました/);
+});
+
+test("旧キーの切り替えは予約済みの PUT を元のキーへ送り、応答を待つ", async () => {
+  for (const failPut of [false, true]) {
+    const { ctx, states, requests } = legacySwitchSandbox();
+    await ctx.pushWordsnapState();
+    ctx.appState.words.push({ term: "unsent" });
+    ctx.scheduleSyncPush();
+    assert.equal(ctx.syncState.pushTimerWaitingForInterval, true);
+
+    const fetch = ctx.fetch;
+    let releasePut;
+    ctx.fetch = async (endpoint, options) => {
+      if (options.method === "PUT") await new Promise((resolve) => { releasePut = resolve; });
+      return fetch(endpoint, options);
+    };
+    ctx.failPut = failPut;
+    const switching = ctx.adoptForeignSyncId(FOREIGN);
+    await settle();
+    assert.equal(ctx.syncState.id, LEGACY);
+    assert.deepEqual(requests.map(([method]) => method), ["PUT"]);
+
+    releasePut();
+    await switching;
+    assert.deepEqual(requests.slice(1), [
+      ["PUT", LEGACY, ["keep", "unsent"]],
+      ["GET", FOREIGN, undefined],
+    ]);
+    if (!failPut) assert.deepEqual(states.get(LEGACY).words.map(({ term }) => term), ["keep", "unsent"]);
+    assert.deepEqual(ctx.appState.words.map(({ term }) => term), ["foreign"]);
+    await ctx.clock.advance(10000);
+    assert.equal(requests.length, 3);
+  }
 });
 
 test("旧キーの切り替えが成功したら、端末を置き換え、合流を選ぶまでは送信しない", async () => {

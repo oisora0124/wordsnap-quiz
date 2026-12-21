@@ -1493,8 +1493,9 @@ test("通常経路: 同期先が一定なら pull・push・409 の合流と再�
 // ---- N1: 編集検出用の世代と送信予約用の世代を分ける（実物の送信予約経路で確かめる）----
 
 function persistPushSandbox() {
-  const timers = [];
+  const timers = new Map();
   const puts = [];
+  let timerId = 0;
   let releasePut = null;
   let releaseIdb = null;
   const ctx = {
@@ -1504,12 +1505,13 @@ function persistPushSandbox() {
     syncState: {
       connected: true, pushing: false, pulling: false, rev: 3, dirtyGen: 0, syncedGen: 0, requestGen: 0,
       pushQueued: false, pushTimer: 0, retryTimer: 0, applyingRemote: false, abortControllers: new Set(),
+      lastPushStartedAt: 0, pushTimerWaitingForInterval: false,
       persistInFlight: 0, persistEditGen: 0, syncedEditGen: 0,
     },
+    Date: class extends Date { static now() { return 20000; } },
     window: {
-      // 保存待ちの上限（10 秒）のタイマーは扱わない（送信の予約だけを数える）
-      setTimeout: (fn, ms) => { if (ms >= 10000) return 0; timers.push(fn); return timers.length; },
-      clearTimeout: () => {},
+      setTimeout: (fn) => { timerId += 1; timers.set(timerId, fn); return timerId; },
+      clearTimeout: (id) => { timers.delete(id); },
     },
     STORAGE_KEY: "state",
     localStorage: { setItem: () => { if (ctx.localFails) throw new Error("quota"); } },
@@ -1534,20 +1536,24 @@ function persistPushSandbox() {
   };
   run(ctx, [
     "let storageWriteGeneration = 0;",
+    html.match(/^const SYNC_PUSH_MIN_INTERVAL_MS = .*;$/m)[0],
     extractFunction("beginLocalPersist"),
     extractFunction("endLocalPersist"),
     extractFunction("persistAppStateCheckedOnce"),
     extractFunction("persistAppStateChecked"),
     extractFunction("scheduleSyncPush"),
+    extractFunction("reserveSyncPush"),
     extractFunction("pushWordsnapState"),
   ]);
   ctx.releasePut = () => releasePut();
   ctx.releaseIdb = (ok) => releaseIdb(ok);
-  // 予約済みの送信を順に走らせる（400ms 待ちの代わり）
-  ctx.flushTimers = async () => {
-    while (timers.length) {
-      await timers.shift()();
-    }
+  // 保存の完了をテストから制御するため、ここでは送信のタイマーだけを発火させる。
+  ctx.firePushTimer = async () => {
+    const id = ctx.syncState.pushTimer;
+    const fire = timers.get(id);
+    if (!fire) return;
+    timers.delete(id);
+    await fire();
   };
   return ctx;
 }
@@ -1564,15 +1570,15 @@ test("N1(a): 応答待ちの PUT の間に保存しても、IndexedDB の完了�
   const saving = ctx.persistAppStateChecked();
   ctx.releasePut();
   await inflight;
-  assert.equal(ctx.timers.length, 0, "保存が終わる前の変更で再送を予約しない");
+  assert.equal(ctx.syncState.pushTimer, 0, "保存が終わる前の変更で再送を予約しない");
   ctx.holdPut = false;
   ctx.releaseIdb(true);
   assert.equal(await saving, true);
-  assert.equal(ctx.timers.length, 1, "保存成功後に 1 回だけ予約する");
-  await ctx.flushTimers();
+  assert.equal(ctx.timers.size, 1, "保存成功後に 1 回だけ予約する");
+  await ctx.firePushTimer();
   assert.equal(ctx.puts.length, 2);
   assert.ok(ctx.puts[1].words.some((w) => w.term === "imported"));
-  assert.equal(ctx.timers.length, 0, "同じ内容の余分な PUT を出さない");
+  assert.equal(ctx.timers.size, 0, "同じ内容の余分な PUT を出さない");
 });
 
 test("N1(b): 保存に失敗して取り消した変更は、一度も送られない", async () => {
@@ -1587,14 +1593,14 @@ test("N1(b): 保存に失敗して取り消した変更は、一度も送られ�
   ctx.releasePut();
   await inflight;
   ctx.holdPut = false;
-  await ctx.flushTimers(); // IndexedDB の保存が 400ms より長くかかった場合
+  await ctx.firePushTimer();
   ctx.releaseIdb(false);
   const persisted = await saving;
   assert.equal(persisted, false);
   // 呼び出し側（取り込み）の取り消しと同じ
   ctx.appState.words = [{ term: "keep" }];
   ctx.appState.deletions = {};
-  await ctx.flushTimers();
+  await ctx.firePushTimer();
   for (const sent of ctx.puts) {
     assert.deepEqual(plain(sent.deletions), {}, "取り消した削除記録を送らない");
     assert.ok(sent.words.some((w) => w.term === "keep"));

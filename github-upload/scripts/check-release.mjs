@@ -1038,6 +1038,7 @@ const syncQueueSandbox = {
 };
 new Script(
   "const syncState = { id: 'room-a', connected: true, applyingRemote: false, pushing: false, pushQueued: false, dirtyGen: 1, requestGen: 0, rev: 0, retryTimer: 0, pushTimer: 0 };\n" +
+    "const SYNC_PUSH_MIN_INTERVAL_MS = 10000;\n" +
     "const syncServerAvailable = () => true;\n" +
     "const setSyncStatus = () => {};\n" +
     "const isStaleSyncError = () => false;\n" +
