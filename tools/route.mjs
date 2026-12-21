@@ -2,11 +2,12 @@
 // WordBank 開発オーケストレーションのルーター兼実績ログ。
 //
 // WordBank の開発・監査・バッチ処理をモード A〜E に振り分け、実績を追記する。
-// 通常の実装・案出しは Sol、重要な作成・比較審査は Astra、軽作業は Luna を優先する。
+// 実装・案出しは Sol、審査と前例のない設計は Astra、低リスクの委任と量産は Luna を優先する。
+// Astra は同じトークン数で 5 時間枠を Sol の約 4〜5 倍消費する（2026-12-21 実測）ため、量の多い作成は Sol に寄せる。
 //
 // 使い方:
 //   node tools/route.mjs decide '<task json>'     経路を決めてログへ decision を追記、task_id を出力
-//   node tools/route.mjs record <task_id> '<json>' 実績（pass/fail・retry・token 等）を追記
+//   node tools/route.mjs record <task_id> '<json>' 実績（pass/fail・retry・token・limit_pct 等）を追記
 //   node tools/route.mjs stats [task_type]         集計（一発合格率・平均再実行・件数）
 //   node tools/route.mjs show <task_id>            そのタスクの decision と outcome を表示
 //   node tools/route.mjs help
@@ -31,8 +32,8 @@ import { fileURLToPath } from "node:url";
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const LOG_PATH = resolve(dirname(SCRIPT_PATH), "../docs/orchestration/routing-log.jsonl");
 
-// A の直接処理・C の比較審査・D の作成は Astra。主な実装・案出しと A/D のレビューは Sol。
-// Luna の既定の担当は B の量産と C の第2案。配列内は優先順。
+// A の直接処理・C/D の審査は Astra。D の作成・A のレビュー・C の第1案は Sol。
+// Luna の担当は B（低リスク・量産）と C の第2案。配列内は優先順。
 const ROLES = {
   important: ["gpt-6.3-astra"],
   standard: ["gpt-6.2-sol"],
@@ -40,6 +41,9 @@ const ROLES = {
 };
 
 // 推奨トークン幅（上限ではなく運用レンジ）。憲法どおり長文常用を避ける。
+// D で Sol の作成がこの回数失敗したら、作成者を Astra に上げる（レビュアーは Sol に替える）。
+const ESCALATE_AFTER_FAILURES = 2;
+
 const TOKEN_BUDGET = {
   A: { input: [4000, 40000], output: [1000, 8000] },
   B: { input: [1000, 20000], output: [500, 6000] },
@@ -122,8 +126,18 @@ export function routeModels(mode, t) {
       break;
     }
     case "D": {
-      const worker = pickOr(ROLES.important, "worker");
-      result = { orchestrator: [], worker, reviewer: pickOr(ROLES.standard, "reviewer", worker) };
+      // 量の多い作成は枠の消費が軽い Sol、短い審査は Astra。失敗が続いたときだけ Astra が作る。
+      const worker = pickOr(ROLES.standard, "worker");
+      const reviewer = pickOr(ROLES.important, "reviewer", worker);
+      const escWorker = withoutAvoided(ROLES.important, avoid).filter((m) => !worker.includes(m));
+      result = { orchestrator: [], worker, reviewer };
+      if (escWorker.length) {
+        result.escalation = {
+          after_failures: ESCALATE_AFTER_FAILURES,
+          worker: escWorker,
+          reviewer: withoutAvoided(ROLES.standard, avoid).filter((m) => !escWorker.includes(m)),
+        };
+      }
       break;
     }
     case "E":
@@ -131,7 +145,9 @@ export function routeModels(mode, t) {
       break;
     case "B":
     default:
-      result = { orchestrator: [], worker: pickOr(t.bulk === true ? ROLES.light : ROLES.standard, "worker"), reviewer: [] };
+      // 低リスクと量産は Luna（B での一発合格 9/11、枠の消費はほぼ 0）。中リスクは Sol。
+      const light = t.bulk === true || norm(t.risk, DEFAULT_RISK) === "low";
+      result = { orchestrator: [], worker: pickOr(light ? ROLES.light : ROLES.standard, "worker"), reviewer: [] };
       break;
   }
   result.notes = notes;
@@ -216,6 +232,10 @@ function cmdDecide(arg) {
   if (models.orchestrator.length) console.log(`orchestrator: ${models.orchestrator.join(", ")}`);
   if (models.worker.length) console.log(`worker:       ${models.worker.join(", ")}`);
   if (models.reviewer.length) console.log(`reviewer:     ${models.reviewer.join(", ")}`);
+  if (models.escalation) {
+    const e = models.escalation;
+    console.log(`昇格:         作成が ${e.after_failures} 回失敗したら worker ${e.worker.join(", ")} / reviewer ${e.reviewer.join(", ") || "(なし)"}`);
+  }
   if (mode === "E") console.log(`(モデル不使用: ルール/テスト/SQL/型で処理)`);
   for (const n of models.notes || []) console.log(`⚠ ${n}`);
   console.log(`token幅: 入力 ${budget.input[0]}–${budget.input[1]} / 出力 ${budget.output[0]}–${budget.output[1]}`);
@@ -238,9 +258,19 @@ export function normalizeOutcome(o) {
     tokens[field] = count;
   }
 
+  // 5 時間枠の消費率（%）。モデルごとに枠の重さが違うため、トークン数と別に残す。
+  let limit_pct = null;
+  if (Object.hasOwn(o, "limit_pct") && o.limit_pct !== null) {
+    if (typeof o.limit_pct !== "number" || !Number.isFinite(o.limit_pct) || o.limit_pct < 0) {
+      throw new Error("limit_pct は 0 以上の数値（5 時間枠の消費率 %）を指定する");
+    }
+    limit_pct = o.limit_pct;
+  }
+
   return {
     chosen_model: o.chosen_model || "",
     ...tokens,
+    limit_pct,
     retries,
     handoffs,
     pass_fail,
@@ -321,7 +351,7 @@ function cmdShow(taskId) {
 const HELP = `WordBank 開発オーケストレーションのルーター兼実績ログ
 
   node tools/route.mjs decide '<task json>'      経路(A〜E)を決めてログに記録し task_id を出力
-  node tools/route.mjs record <task_id> '<json>' 実績(pass_fail/retries/tokens 等)を追記
+  node tools/route.mjs record <task_id> '<json>' 実績(pass_fail/retries/tokens/limit_pct 等)を追記
   node tools/route.mjs stats [task_type]         一発合格率・平均再実行・後工程バグを集計
   node tools/route.mjs show <task_id>            そのタスクの decision/outcome を表示
 

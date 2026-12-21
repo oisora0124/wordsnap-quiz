@@ -28,7 +28,12 @@ test("A・B・C・D・E を既定のモデルに割り当てる", () => {
     A: { orchestrator: [ASTRA], worker: [], reviewer: [SOL] },
     B: { orchestrator: [], worker: [SOL], reviewer: [] },
     C: { orchestrator: [ASTRA], worker: [SOL, LUNA], reviewer: [ASTRA] },
-    D: { orchestrator: [], worker: [ASTRA], reviewer: [SOL] },
+    D: {
+      orchestrator: [],
+      worker: [SOL],
+      reviewer: [ASTRA],
+      escalation: { after_failures: 2, worker: [ASTRA], reviewer: [SOL] },
+    },
     E: { orchestrator: [], worker: [], reviewer: [] },
   };
   for (const [mode, roles] of Object.entries(expected)) {
@@ -175,4 +180,35 @@ test("stats は task_type で絞った decision 件数を表示する", () => {
     { kind: "outcome", task_id: "b", pass_fail: "pass", retries: 0 },
   ];
   assert.deepEqual(summarizeStats(log, " FIX "), { rows: [], decisionCount: 1 });
+});
+
+test("B は risk が low か量産なら Luna、medium と省略（high 扱い）は Sol に振り分ける", () => {
+  assert.deepEqual(routeModels("B", { risk: "low" }).worker, [LUNA, LUNA_BACKUP]);
+  assert.deepEqual(routeModels("B", { risk: " LOW " }).worker, [LUNA, LUNA_BACKUP]);
+  assert.deepEqual(routeModels("B", { risk: "medium" }).worker, [SOL]);
+  assert.deepEqual(routeModels("B", { risk: "medium", bulk: true }).worker, [LUNA, LUNA_BACKUP]);
+  assert.deepEqual(routeModels("B", {}).worker, [SOL]);
+});
+
+test("D の昇格先は作成者と重ならず、Astra を避けたら昇格先を出さない", () => {
+  const noAstra = routeModels("D", { avoid_models: ["astra"] });
+  assert.equal(noAstra.escalation, undefined);
+  assert.ok(!noAstra.worker.includes(ASTRA) && !noAstra.reviewer.includes(ASTRA));
+  // Sol を避けると Astra が作成者になるので、同じ Astra への昇格は出さない
+  const noSol = routeModels("D", { avoid_models: [SOL] });
+  assert.deepEqual(noSol.worker, [ASTRA]);
+  assert.equal(noSol.escalation, undefined);
+  const { escalation } = routeModels("D", {});
+  assert.ok(!escalation.reviewer.some((m) => escalation.worker.includes(m)));
+});
+
+test("limit_pct は省略・null を null とし、0 以上の有限な数値だけを受け付ける", () => {
+  const outcome = { pass_fail: "pass" };
+  assert.equal(normalizeOutcome(outcome).limit_pct, null);
+  assert.equal(normalizeOutcome({ ...outcome, limit_pct: null }).limit_pct, null);
+  assert.equal(normalizeOutcome({ ...outcome, limit_pct: 0 }).limit_pct, 0);
+  assert.equal(normalizeOutcome({ ...outcome, limit_pct: 43.5 }).limit_pct, 43.5);
+  for (const v of [-1, "7", NaN, Infinity, undefined, true]) {
+    assert.throws(() => normalizeOutcome({ ...outcome, limit_pct: v }), /limit_pct/);
+  }
 });
