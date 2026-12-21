@@ -795,6 +795,7 @@ test("退避 JSON（kind: wordsnap-recovery-backup）は、既存の JSON 取り
     statuses,
     elements: { importJsonInput: { files: [{ size: 10, text: async () => JSON.stringify(backup) }], value: "x", addEventListener: (t, fn) => { ctx.handler = fn; } } },
     hideImportConfirmBar: () => {},
+    getActiveV2Credential: () => null,
     setStatus: (m) => statuses.push(m),
     IMPORT_MAX_FILE_BYTES: 1000,
     IMPORT_MAX_FILE_LABEL: "1KB",

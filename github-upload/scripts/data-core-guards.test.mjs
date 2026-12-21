@@ -847,11 +847,14 @@ test("JSON読み込み（選択）: 世代番号で最後に選んだファイ�
   assert.match(body, /hideImportConfirmBar\(\);\s*\n\s*\n?\s*try \{/, "読み込み開始時に前の確認を消す");
   assert.match(body, /const imported = JSON\.parse\(await file\.text\(\)\);\s*\n\s*if \(gen !== importReadGen\) return;/);
   assert.doesNotMatch(body, /normalizeState\(imported\)/, "件数のために normalizeState を呼ぶと、重複IDの振り直しで選択と再開データが消える");
-  assert.match(body, /const usable = imported\.words\.filter\(/);
+  // 置き換えの確認文は、切り替え確認の「コードは使わない」からも出すため関数にまとめてある
+  const replaceConfirm = extractFunction("showImportReplaceConfirm");
+  assert.doesNotMatch(replaceConfirm, /normalizeState\(/);
+  assert.match(replaceConfirm, /const usable = imported\.words\.filter\(/);
   assert.match(body, /\} catch \{\s*\n(?:\s*\/\/[^\n]*\n)*\s*if \(gen !== importReadGen\) return;/, "失敗経路も世代で守る");
   assert.match(body, /if \(gen === importReadGen\) elements\.importJsonInput\.value = "";/);
-  assert.match(body, /読み込んだ\$\{usable\}語で置き換えます/);
-  assert.match(body, /行は単語か意味が空のため読み込めません/);
+  assert.match(replaceConfirm, /読み込んだ\$\{usable\}語で置き換えます/);
+  assert.match(replaceConfirm, /行は単語か意味が空のため読み込めません/);
   // 実際に2つのファイルを続けて選び、先に選んだ方の読み込みが遅れて完了しても採用しないことを動かして確かめる
   const pieces = [
     "const IMPORT_MAX_FILE_BYTES = 1e9; const IMPORT_MAX_WORDS = 1e6; const IMPORT_MAX_FILE_LABEL = '1GB';",
@@ -862,6 +865,8 @@ test("JSON読み込み（選択）: 世代番号で最後に選んだファイ�
     "function normalizeV2Credential() { return null; }",
     "function getActiveV2Credential() { return null; }",
     "function resetImportConfirmUi() {}",
+    "function showImportedV2CredentialConfirm() { throw new Error('no switch confirm without an active room'); }",
+    extractFunction("showImportReplaceConfirm"),
     "function normalizeState() { throw new Error('normalizeState must not run while choosing a file'); }",
     "let importReadGen = 0;",
     `const handler = async () => ${body};`,
