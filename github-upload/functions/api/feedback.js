@@ -215,11 +215,12 @@ const MAIL_USER_AGENT = "WordBank-Feedback/1.0";
 const CATEGORY_LABELS = { request: "要望", bug: "不具合", other: "その他" };
 
 // 通知は公開・無認証のエンドポイントから発火するため、そのままでは受信箱への
-// フラッド経路になる。IP単位と全体の二段で上限を掛け、超えた分は「保存はするが
+// フラッド経路になる。IP単位と全体の時間・日次で上限を掛け、超えた分は「保存はするが
 // メールは出さない」に倒す（投稿自体は D1 に残るので失われない）。
 const MAIL_RATE_LIMITS = [
   { scope: "ip", limit: 5, windowMs: 60 * 60 * 1000 },
   { scope: "all", limit: 60, windowMs: 60 * 60 * 1000 },
+  { scope: "day", limit: 90, windowMs: 24 * 60 * 60 * 1000 },
 ];
 
 // 送信先が設定されていなければ null を返す＝通知しない（現行どおり D1 保存のみ）。
@@ -314,14 +315,18 @@ async function mailRateLimited(env, request) {
     const bucket = await ipBucket(env, rateLimitClientKey(request.headers.get("CF-Connecting-IP")));
     keys = MAIL_RATE_LIMITS.map((rule) => ({
       rule,
-      key: rule.scope === "ip" ? `fb-mail:${bucket}` : "fb-mail:all",
+      key: rule.scope === "ip"
+        ? `fb-mail:${bucket}`
+        : rule.scope === "all"
+          ? "fb-mail:all"
+          : "fb-mail-day:all",
     }));
   } catch {
     return true;
   }
 
   try {
-    // まず両方を読んで判定する。片方だけ消費して他方で止まると、送っていないのに
+    // まずすべて読んで判定する。一部だけ消費して他で止まると、送っていないのに
     // 枠が減る（カウンタ同士が食い違う）ため、消費は判定が全部通ってから行う。
     for (const { rule, key } of keys) {
       const current = await db
@@ -375,7 +380,7 @@ async function mailRateLimited(env, request) {
 // 無制限にINSERTでき、容量と費用を一方的に増やされる（メール側の上限は通知しか止めない）。
 // 利用者2名の実使用は「ごく稀に1件」なので、この枠は実用上まったく当たらない。
 //
-// 枠はメール通知側（MAIL_RATE_LIMITS: IP 5件/時・全体 60件/時）より必ず緩くする。
+// 枠はメール通知側（IP 5件/時・全体 60件/時・全体 90件/日）より必ず緩くする。
 // 保存のほうが厳しいと、通知の上限に達する前に保存で止まり、メール側の上限が
 // 一度も効かない死んだ設定になってしまう。保存＝外側の粗い上限、通知＝内側の厳しい上限。
 const SAVE_RATE_LIMITS = [
