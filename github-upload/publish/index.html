@@ -7316,7 +7316,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.160</span>
+        <span class="app-footer-version">バージョン 1.0.161</span>
         <span class="app-footer-note">
           ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
         </span>
@@ -7502,7 +7502,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.160";
+  const APP_REV = "1.0.161";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -18452,6 +18452,7 @@ const DECK_SHARE_MAX_WORDS = 5000;
 // 同期サーバーが応答しない場合にpulling/pushing状態を無期限に残さない。
 // 1万語級の圧縮送受信と低速回線にも余裕を持たせ、60秒で安全に中断して既存の再試行へ戻す。
 const SYNC_REQUEST_TIMEOUT_MS = 60 * 1000;
+const SYNC_PUSH_MIN_INTERVAL_MS = 10000;
 const OCR_MAX_FILE_BYTES = 40 * 1024 * 1024; // 画像取り込み(OCR/AI): 40MB
 const OCR_MAX_PIXELS = 80 * 1000 * 1000; // 画像取り込み(OCR/AI): 8,000万画素
 // エラーメッセージ中の上限表記は定数から作る（値を変えたら文言も自動で揃う）
@@ -19967,6 +19968,7 @@ const syncState = {
   pushing: false,
   applyingRemote: false,
   pushTimer: 0,
+  pushTimerWaitingForInterval: false,
   retryTimer: 0,
   pollTimer: 0,
   accessKey: "",
@@ -19974,6 +19976,7 @@ const syncState = {
   v2Busy: false,
   errored: false,
   lastSyncedAt: 0,
+  lastPushStartedAt: 0,
   // 【送信キュー】ローカル変更の世代番号。保存（scheduleSyncPush）のたびに進める。
   // PUT送信中に進んだ世代＝そのPUTに乗らなかった変更は、送信完了後に必ず送り直す。
   dirtyGen: 0,
@@ -20264,6 +20267,7 @@ function resumeHeldSync() {
   const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
   // 保存成功後の予約は置き換える（同じ内容を二重に送らない）。
   window.clearTimeout(syncState.pushTimer);
+  syncState.pushTimerWaitingForInterval = false;
   syncState.pushTimer = window.setTimeout(() => {
     syncState.pushTimer = 0;
     if (heldSyncTargetMatches(push)) pushWordsnapState(push.options);
@@ -24467,12 +24471,15 @@ function scheduleSyncPush() {
   }
   window.clearTimeout(syncState.retryTimer);
   syncState.retryTimer = 0;
+  // 変更は端末に保存され、未送信の世代も残るため、送信を遅らせても失われない。
+  const delay = Math.max(400, syncState.lastPushStartedAt + SYNC_PUSH_MIN_INTERVAL_MS - Date.now());
+  if (syncState.pushTimer && (delay > 400 || syncState.pushTimerWaitingForInterval)) return;
   window.clearTimeout(syncState.pushTimer);
-  // 連続操作（クイズ回答など）はまとめつつ、体感の同期待ちを短くする。
+  syncState.pushTimerWaitingForInterval = delay > 400;
   syncState.pushTimer = window.setTimeout(() => {
     syncState.pushTimer = 0;
     pushWordsnapState();
-  }, 400);
+  }, delay);
 }
 
 // タブが裏に回る・閉じられる直前に、デバウンス待ちの未送信変更を即座に送る。
@@ -24539,6 +24546,7 @@ async function pushWordsnapState(options = {}) {
   const sentWordCount = appState?.words?.length || 0;
   try {
     // enrich除去＋（本番では）gzip圧縮した同期用ビューを送る（appState自体は送らない）
+    syncState.lastPushStartedAt = Date.now();
     const result = await syncPutState(syncState.rev);
     syncState.rev = Number(result.stateRev) || syncState.rev;
     syncState.connected = true;
