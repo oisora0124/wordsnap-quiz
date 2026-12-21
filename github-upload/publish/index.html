@@ -7307,7 +7307,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.155</span>
+        <span class="app-footer-version">バージョン 1.0.156</span>
         <span class="app-footer-note">
           ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
         </span>
@@ -7492,7 +7492,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.155";
+  const APP_REV = "1.0.156";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -26391,8 +26391,7 @@ function revivedAddedAtIso(ts = 0) {
 // deckId を確定させたあとに呼ぶこと（墓標のキーは単語帳＋語）。
 // 限界: 同期先にだけ残っている墓標は手元では見えないため、この処理では救えない
 // （従来の「削除済み」から戻す と同じ。同期の仕様に「復活の時刻」を足す設計が別途要る）。
-function reviveAgainstDeletion(word) {
-  const deletions = appState.deletions || {};
+function reviveAgainstDeletion(word, deletions = appState.deletions || {}) {
   const keys = [deletionKeyForWord(word), normalizeTerm(word.term)]; // 新形式＋旧形式
   let latest = 0;
   let found = false;
@@ -39528,11 +39527,14 @@ elements.importDeckShareInput?.addEventListener("change", async () => {
 // 選んだ内容は確定までここに保持する。
 let pendingImport = null;
 let pendingImportV2Credential = null;
+let importConfirmSourceRoomId = "";
 let importConfirmMode = "replace";
 let importConfirmHoldTimer = 0; // 「接続する」の1秒ロック解除タイマー（張り直すときは前のを止める）
 
 function resetImportConfirmUi() {
   importConfirmMode = "replace";
+  importConfirmSourceRoomId = "";
+  if (elements.importCancelButton) elements.importCancelButton.textContent = "キャンセル";
   window.clearTimeout(importConfirmHoldTimer);
   importConfirmHoldTimer = 0;
   if (elements.importConfirmButton) {
@@ -39550,16 +39552,23 @@ function hideImportConfirmBar() {
   if (elements.importConfirmBar) elements.importConfirmBar.hidden = true;
 }
 
-function showImportedV2CredentialConfirm(credential) {
-  pendingImport = null;
+function showImportedV2CredentialConfirm(credential, sourceRoomId = "") {
+  if (!sourceRoomId) pendingImport = null;
+  importConfirmSourceRoomId = sourceRoomId;
   pendingImportV2Credential = credential;
-  importConfirmMode = "credential";
+  importConfirmMode = sourceRoomId ? "switch" : "credential";
+  if (sourceRoomId && elements.importCancelButton) elements.importCancelButton.textContent = "コードは使わない";
   if (elements.importConfirmText) {
-    elements.importConfirmText.textContent =
-      "このバックアップに含まれる引き継ぎコードで新方式の同期に接続しますか？";
+    if (sourceRoomId) {
+      const count = appState.words.length;
+      const reminder = count ? " 今の同期先の引き継ぎコードを控えていなければ、先に設定で控えてください。" : "";
+      elements.importConfirmText.textContent = `このバックアップは別の同期先のものです。バックアップの同期先に切り替えて復元しますか？ この端末の今の内容（${count}語）は、今の同期先のサーバーに残ります。${reminder}`;
+    } else {
+      elements.importConfirmText.textContent = "このバックアップに含まれる引き継ぎコードで新方式の同期に接続しますか？";
+    }
   }
   if (elements.importConfirmButton) {
-    elements.importConfirmButton.textContent = "接続する";
+    elements.importConfirmButton.textContent = sourceRoomId ? "切り替えて復元" : "接続する";
     elements.importConfirmButton.classList.remove("danger");
     // 「置き換える」を素早く2回押したとき、2回目が同じ位置の「接続する」として
     // 通らないよう、少しの間だけ押せなくする（読み直してから押してもらう）。
@@ -39571,7 +39580,7 @@ function showImportedV2CredentialConfirm(credential) {
     importConfirmHoldTimer = window.setTimeout(() => {
       importConfirmHoldTimer = 0;
       delete button.dataset.holdDisabled;
-      if (importConfirmMode === "credential") button.disabled = false;
+      if (importConfirmMode !== "replace") button.disabled = false;
     }, 1000);
   }
   if (elements.importConfirmBar) elements.importConfirmBar.hidden = false;
@@ -39644,6 +39653,126 @@ async function connectImportedV2Credential(credential) {
   }
 }
 
+async function restoreImportedV2Room(imported, credential, sourceRoomId) {
+  // 取り込み画面から操作しているので、同期の欄と取り込みの案内の両方に出す。
+  const report = (message, mode = "error") => {
+    setV2Status(message, mode);
+    setStatus(message);
+  };
+  const changedMessage = "同期先が変わったため、復元を中止しました。もう一度ファイルを選んでください。";
+  if (getActiveV2Credential()?.roomId !== sourceRoomId) {
+    report(changedMessage);
+    return;
+  }
+  if (!syncServerAvailable()) {
+    report("引き継ぎコードの接続には、https の同期ページから開く必要があります。");
+    return;
+  }
+  // 切り替えると今の同期先へ送っていない変更はどこにも残らないため、送り終えてから受け付ける。
+  const unsentMessage = "今の同期先にまだ送っていない変更があります。同期が終わってから、もう一度ファイルを選んでください。";
+  const hasUnsent = () =>
+    syncState.pushing || syncState.pushQueued || syncState.pushTimer || syncState.dirtyGen > syncState.syncedGen;
+  if (hasUnsent()) {
+    report(unsentMessage);
+    return;
+  }
+  let claimToken = "";
+  setV2Busy(true);
+  try {
+    claimToken = await acquireIdentityClaim("recover");
+    if (!claimToken) {
+      report("別のタブで同期設定を変更中です。少し待ってからもう一度お試しください。");
+      return;
+    }
+    report("バックアップの引き継ぎコードを確認しています…", "");
+    let response;
+    try {
+      response = await v2Fetch(v2SyncEndpoint(credential.roomId), {
+        method: "GET",
+        cache: "no-store",
+        headers: {
+          "Content-Type": "application/json",
+          "x-room-key": credential.secret,
+        },
+      });
+    } catch {
+      report("通信できなかったため、引き継ぎコードは保存しませんでした。");
+      return;
+    }
+    const data = await readJsonResponse(response);
+    if (response.status !== 200 || !validSyncGetResponse(data, null, credential.roomId) || syncStateExceedsLimits(data.state)) {
+      report("引き継ぎコードを確認できなかったため、保存しませんでした。");
+      return;
+    }
+    if (getActiveV2Credential()?.roomId !== sourceRoomId) {
+      report(changedMessage);
+      return;
+    }
+    // 確認を待つ間の解答・編集も今の同期先へ送り終えている必要がある（ここから切り替えまで await は無い）。
+    if (hasUnsent()) {
+      report(unsentMessage);
+      return;
+    }
+    const restored = consolidateSameNameDecks(normalizeState(imported));
+    for (const word of restored.words) reviveAgainstDeletion(word, restored.deletions);
+    const remote = normalizeState(data.state || defaultState());
+    const merged = mergeAppStates(restored, remote, { normalized: true });
+    const needsPush = stateSignature(merged) !== stateSignature(remote);
+    try {
+      activateV2Credential(credential, data.stateRev);
+    } catch (error) {
+      // 資格情報を書けたあとの表示更新で失敗しても、同期先と端末の中身を食い違わせない。
+      if (getActiveV2Credential()?.roomId !== credential.roomId) throw error;
+    }
+    syncState.applyingRemote = true;
+    try {
+      appState = merged;
+      invalidatePersonalFactorCache();
+      currentQuiz = null;
+      selectedIds.clear();
+      clearSavedReviewProgress();
+      persistAppState();
+    } finally {
+      syncState.applyingRemote = false;
+    }
+    clearUndo();
+    renderAll();
+    renderV2CredentialUi();
+    if (needsPush) await pushWordsnapState();
+    else recordVerifiedSync(credential.roomId, merged.words.length);
+    trackUsage("json-import");
+    // 送信が通ると rev が進む。進んでいなければ保存できていない（送信側はエラーを外へ投げない）。
+    if (needsPush && syncState.rev <= (Number(data.stateRev) || 0)) {
+      report(`バックアップの同期先に切り替えて復元しました（${merged.words.length}語）が、サーバーへの保存に失敗しました。同期バッジを押してもう一度保存してください。`);
+    } else {
+      report(`✓ バックアップの同期先に切り替えて復元しました（${merged.words.length}語）。`, "live");
+    }
+  } catch {
+    report("バックアップの復元を完了できませんでした。");
+  } finally {
+    if (claimToken) releaseIdentityClaim(claimToken);
+    setV2Busy(false);
+  }
+}
+
+function showImportReplaceConfirm(imported) {
+  resetImportConfirmUi();
+  if (elements.importConfirmText) {
+    // 件数は正規化後（単語か意味が空の行は入らない）の数を出す。生の行数を出すと、
+    // 「100語」と確認したのに実際は少ない、という食い違いになる。
+    // normalizeState は使わない（重複IDの振り直しで選択と再開データを消す副作用があり、
+    // ファイルを選んだだけで消えてしまう）。normalizeWord と同じ「単語と意味が空でない」で数える。
+    const usable = imported.words.filter(
+      (word) => word && String(word.term || "").trim() && String(word.meaning || "").trim(),
+    ).length;
+    const dropped = imported.words.length - usable;
+    const droppedNote = dropped > 0 ? `${dropped}行は単語か意味が空のため読み込めません。` : "";
+    elements.importConfirmText.textContent = `現在のデータを、読み込んだ${usable}語で置き換えます（「元に戻す」で取り消せます）。${droppedNote}`;
+  }
+  if (elements.importConfirmBar) elements.importConfirmBar.hidden = false;
+  setStatus("内容を確認して「置き換える」を押してください。");
+}
+
 // 読み込みの世代番号。前のファイルの確認中に別のファイルを選んだとき、先に選んだ方の
 // 読み込みが遅れて完了しても採用しない（最後に選んだファイルだけが確認に出る）。
 let importReadGen = 0;
@@ -39652,6 +39781,7 @@ elements.importJsonInput.addEventListener("change", async () => {
   const [file] = elements.importJsonInput.files;
   if (!file) return;
   const gen = ++importReadGen;
+  const sourceRoomId = getActiveV2Credential()?.roomId || "";
   // 前のファイルの確認バーが出たままだと、読み込み中に「置き換える」を押せてしまう。
   hideImportConfirmBar();
 
@@ -39683,24 +39813,14 @@ elements.importJsonInput.addEventListener("change", async () => {
     pendingImport = imported;
     const importedCredential = normalizeV2Credential(imported.syncCredentialV2);
     pendingImportV2Credential =
-      !getActiveV2Credential() && importedCredential?.status === "active"
+      !sourceRoomId && !getActiveV2Credential() && importedCredential?.status === "active"
         ? importedCredential
         : null;
-    resetImportConfirmUi();
-    if (elements.importConfirmText) {
-      // 件数は正規化後（単語か意味が空の行は入らない）の数を出す。生の行数を出すと、
-      // 「100語」と確認したのに実際は少ない、という食い違いになる。
-      // normalizeState は使わない（重複IDの振り直しで選択と再開データを消す副作用があり、
-      // ファイルを選んだだけで消えてしまう）。normalizeWord と同じ「単語と意味が空でない」で数える。
-      const usable = imported.words.filter(
-        (word) => word && String(word.term || "").trim() && String(word.meaning || "").trim(),
-      ).length;
-      const dropped = imported.words.length - usable;
-      const droppedNote = dropped > 0 ? `${dropped}行は単語か意味が空のため読み込めません。` : "";
-      elements.importConfirmText.textContent = `現在のデータを、読み込んだ${usable}語で置き換えます（「元に戻す」で取り消せます）。${droppedNote}`;
+    if (sourceRoomId && importedCredential?.status === "active" && importedCredential.roomId !== sourceRoomId) {
+      showImportedV2CredentialConfirm(importedCredential, sourceRoomId);
+    } else {
+      showImportReplaceConfirm(imported);
     }
-    if (elements.importConfirmBar) elements.importConfirmBar.hidden = false;
-    setStatus("内容を確認して「置き換える」を押してください。");
   } catch {
     // 先に選んだファイルの失敗で、あとから選んだファイルの確認を消さない。
     if (gen !== importReadGen) return;
@@ -39718,6 +39838,14 @@ elements.importConfirmButton?.addEventListener("click", async () => {
   importConfirmBusy = true;
   if (elements.importConfirmButton) elements.importConfirmButton.disabled = true;
   try {
+    if (importConfirmMode === "switch") {
+      const imported = pendingImport;
+      const credential = pendingImportV2Credential;
+      const sourceRoomId = importConfirmSourceRoomId;
+      hideImportConfirmBar();
+      await restoreImportedV2Room(imported, credential, sourceRoomId);
+      return;
+    }
     if (importConfirmMode === "credential") {
       const credential = pendingImportV2Credential;
       hideImportConfirmBar();
@@ -39812,6 +39940,11 @@ elements.importConfirmButton?.addEventListener("click", async () => {
 });
 
 elements.importCancelButton?.addEventListener("click", () => {
+  if (importConfirmMode === "switch") {
+    pendingImportV2Credential = null;
+    showImportReplaceConfirm(pendingImport);
+    return;
+  }
   const credentialOnly = importConfirmMode === "credential";
   hideImportConfirmBar();
   setStatus(

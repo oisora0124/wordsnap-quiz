@@ -390,18 +390,24 @@ test("共有単語帳の追加: 端末に保存できなかったら、追加し
   assert.equal(d.cleared(), 0, "直前の取り消しを消さない");
 });
 
-function jsonImportSandbox() {
-  const body = extractHandlerBody('elements.importConfirmButton?.addEventListener("click", async () => {');
+function jsonImportSandbox(activeRoomId = "") {
+  const start = html.indexOf("let pendingImport = null;");
+  const end = html.indexOf("elements.undoButton.addEventListener", start);
+  assert.ok(start >= 0 && end > start);
   let release;
   const persistence = new Promise((resolve) => { release = resolve; });
   const pieces = [
-    "let appState = { words: [{ term: 'old' }], decks: [], deletions: {}, trash: [] };",
-    "const pendingImport = { words: [{ term: 'apple', stats: { correct: 0, wrong: 0 } }], decks: [], deletions: {}, trash: [] };",
-    "const pendingImportV2Credential = null; const importConfirmMode = 'replace';",
-    "let importConfirmBusy = false; let currentQuiz = null;",
-    "const elements = { importConfirmButton: { disabled: false, dataset: {} } };",
+    // 今の同期先 A の端末内容（語・削除記録・ゴミ箱）。別の部屋へ切り替えて復元するときは持ち込まない。
+    "let appState = { words: [{ term: 'old' }], decks: [], deletions: { 'd1 shared': 5 }, trash: [{ id: 't-a' }] };",
+    "let currentQuiz = { id: 'q' };",
+    "const selectedIds = new Set(['x']);",
+    extractConst("SYNC_V2_NATIVE_PROVENANCE"),
+    extractFunction("normalizeV2Credential"),
+    extractFunction("activateV2Credential"),
+    extractFunction("stopSyncPolling"),
+    extractFunction("bumpSyncRequestGen"),
     extractFunction("snapshotState"),
-    "function normalizeState(state) { return state; }",
+    "function normalizeState(state) { return JSON.parse(JSON.stringify(state)); }",
     "function consolidateSameNameDecks(state) { return state; }",
     "function invalidatePersonalFactorCache() {}",
     "function buildDeckIdRemap() { return (id) => id; }",
@@ -409,23 +415,92 @@ function jsonImportSandbox() {
     "function reviveAgainstDeletion() {}",
     "function mergeTrashEntries(sources) { return sources.flat(); }",
     "function undoSignature(state) { return JSON.stringify(state.words); }",
-    "let __status; let __undo;",
+    "let __status; let __undo; let __cleared = 0;",
+    "function remapDeletionKeyWith(key) { return key; }",
     "function setStatus(message) { __status = message; }",
-    "function clearUndo() { __undo = undefined; }",
+    "function clearUndo() { __cleared += 1; __undo = undefined; }",
     "function offerUndo(snapshot) { __undo = snapshot; }",
     "function renderAll() {}",
+    "function applyMergedRemoteState(remote, options) { trackApply(options.sync); appState = options.merged; }",
     "function trackUsage() {}",
-    "function hideImportConfirmBar() {}",
-    `const handler = async () => ${body};`,
-    "globalThis.__j = { run: handler, state: () => appState, status: () => __status, undo: () => __undo };",
+    html.slice(start, end),
+    "globalThis.__j = { state: () => appState, status: () => __status, undo: () => __undo, cleared: () => __cleared, quiz: () => currentQuiz, selected: () => selectedIds.size };",
   ];
-  const sandbox = { persistAppStateChecked: () => persistence };
+  const handlers = { input: {}, confirm: {}, cancel: {} };
+  const on = (map) => (name, fn) => { map[name] = fn; };
+  const button = { addEventListener: on(handlers.confirm), dataset: {}, classList: { add() {}, remove() {} } };
+  const cancel = { addEventListener: on(handlers.cancel), textContent: "キャンセル" };
+  const elements = {
+    importJsonInput: { addEventListener: on(handlers.input) },
+    importConfirmButton: button, importCancelButton: cancel, importConfirmText: {}, importConfirmBar: {},
+  };
+  const calls = [];
+  const oldTimers = new Set([2, 4]);
+  const sandbox = {
+    elements, IMPORT_MAX_FILE_BYTES: 10000, IMPORT_MAX_WORDS: 50,
+    window: {
+      clearTimeout: (id) => oldTimers.delete(id),
+      clearInterval: (id) => oldTimers.delete(id),
+      setTimeout(fn, ms) { assert.equal(ms, 1000); sandbox.unlock = fn; return 1; },
+    },
+    activeRoomId,
+    remoteStatus: 200,
+    onGet: null,
+    getActiveV2Credential: () => sandbox.activeRoomId ? { roomId: sandbox.activeRoomId } : null,
+    persistAppStateChecked: () => persistence,
+    persistAppState: () => calls.push(["persist", sandbox.activeRoomId]),
+    syncServerAvailable: () => true,
+    setV2Busy() {},
+    setV2Status: (message) => { sandbox.syncStatus = message; },
+    v2SyncEndpoint: (roomId) => roomId,
+    v2Fetch: async (roomId, options) => {
+      calls.push([options.method, roomId]);
+      sandbox.onGet?.();
+      return { status: sandbox.remoteStatus };
+    },
+    readJsonResponse: async () => ({ state: { words: [{ term: "remote" }], decks: [], deletions: {}, trash: [] }, stateRev: 4 }),
+    validSyncGetResponse: () => true,
+    syncStateExceedsLimits: () => false,
+    acquireIdentityClaim: async (kind) => { calls.push(["claim", kind]); return "token"; },
+    releaseIdentityClaim: (token) => calls.push(["release", token]),
+    stateSignature: JSON.stringify,
+    mergeAppStates(local, remote) {
+      sandbox.mergedLocal = JSON.parse(JSON.stringify(local));
+      calls.push(["merge"]);
+      return { words: [...local.words, ...remote.words], decks: [], deletions: { ...local.deletions }, trash: [...local.trash] };
+    },
+    clearSavedReviewProgress: () => calls.push(["clear-review"]),
+    recordVerifiedSync: () => calls.push(["verified"]),
+    trackApply: (sync) => calls.push(["apply", sync]),
+    syncState: { requestGen: 0, pollTimer: 2, pushTimer: 0, retryTimer: 4, abortControllers: new Set(), dirtyGen: 3, syncedGen: 3 },
+    preserveV2NativeProvenance: (credential) => credential,
+    writeV2Credential(credential) { calls.push(["activate"]); sandbox.activeRoomId = credential.roomId; return credential; },
+    syncRequestRoute: () => ({ expectedSyncId: sandbox.activeRoomId }),
+    applySyncIdentityUi() {}, startSyncPolling() {}, updateSyncBadge() {},
+    renderV2CredentialUi() {},
+    pushWordsnapState: async () => {
+      calls.push(["push", sandbox.activeRoomId]);
+      if (!sandbox.pushFails) sandbox.syncState.rev += 1;
+    },
+  };
   new Script(pieces.join("\n\n"), { filename: "import-library-json.js" }).runInNewContext(sandbox);
-  return { ...sandbox.__j, finishSave: () => release(true) };
+  async function select(syncCredentialV2) {
+    const backup = {
+      words: [{ term: "apple", meaning: "りんご", stats: { correct: 0, wrong: 0 } }],
+      decks: [], deletions: {}, trash: [], syncCredentialV2,
+    };
+    elements.importJsonInput.files = [{ size: 300, text: async () => JSON.stringify(backup) }];
+    await handlers.input.change();
+  }
+  return {
+    ...sandbox.__j, select, run: () => handlers.confirm.click(), cancel: () => handlers.cancel.click(),
+    finishSave: () => release(true), sandbox, elements, button, calls, oldTimers,
+  };
 }
 
 test("JSON読み込み: 保存を待つ間に内容が変わらなければ、取り消しを出して案内する", async () => {
   const j = jsonImportSandbox();
+  await j.select();
   const pending = j.run();
   assert.equal(j.state().words[0].term, "apple");
   assert.equal(j.undo(), undefined);
@@ -437,6 +512,7 @@ test("JSON読み込み: 保存を待つ間に内容が変わらなければ、�
 
 test("JSON読み込み: 保存を待つ間に採点したら、取り消しを出さずに案内する", async () => {
   const j = jsonImportSandbox();
+  await j.select();
   const pending = j.run();
   j.state().words[0].stats.correct += 1;
   j.finishSave();
@@ -446,6 +522,131 @@ test("JSON読み込み: 保存を待つ間に採点したら、取り消しを�
     { undo: j.undo(), status: j.status() },
     { undo: undefined, status: "JSONデータを読み込みました。保存中に内容が変わったため、「元に戻す」は使えません。" },
   );
+});
+
+const backupCredential = { v: 2, status: "active", roomId: `wr_${"1".repeat(32)}`, secret: `wk_${"a".repeat(60)}` };
+const issuedRoomId = `wr_${"2".repeat(32)}`;
+
+// 別の部屋のコード入りJSONを選び、「切り替えて復元」を押せる状態にする。
+async function chooseSwitch() {
+  const j = jsonImportSandbox(issuedRoomId);
+  await j.select(backupCredential);
+  assert.equal(j.button.textContent, "切り替えて復元");
+  assert.equal(j.elements.importCancelButton.textContent, "コードは使わない");
+  return j;
+}
+
+test("JSON読み込み: 今と別の部屋のコードなら、置き換えずに「切り替えて復元」を確認する", async () => {
+  const j = await chooseSwitch();
+  assert.match(j.elements.importConfirmText.textContent, /別の同期先のもの/);
+  assert.match(j.elements.importConfirmText.textContent, /今の内容（1語）は、今の同期先のサーバーに残ります/);
+  assert.match(j.elements.importConfirmText.textContent, /引き継ぎコードを控えていなければ/);
+  assert.equal(j.button.disabled, true, "読み直してから押してもらう");
+  j.sandbox.unlock();
+  assert.equal(j.button.disabled, false);
+  assert.equal(j.state().words[0].term, "old", "確認前は端末の内容を変えない");
+  assert.deepEqual(j.calls, [], "確認前はどこへも送らない");
+});
+
+test("JSON読み込み: 「切り替えて復元」はJSONとバックアップの部屋の内容だけを合わせ、今の部屋の削除記録・ゴミ箱を持ち込まない", async () => {
+  const j = await chooseSwitch();
+  j.sandbox.unlock();
+  await j.run();
+  assert.equal(j.sandbox.activeRoomId, backupCredential.roomId);
+  assert.deepEqual(j.sandbox.mergedLocal.words.map((w) => w.term), ["apple"]);
+  assert.deepEqual(j.sandbox.mergedLocal.deletions, {}, "今の部屋の削除記録で復元先の語を消さない");
+  assert.deepEqual(j.sandbox.mergedLocal.trash, []);
+  assert.deepEqual(JSON.parse(JSON.stringify(j.state().words.map((w) => w.term))), ["apple", "remote"]);
+  assert.deepEqual(j.calls, [
+    ["claim", "recover"], ["GET", backupCredential.roomId], ["merge"], ["activate"],
+    ["clear-review"], ["persist", backupCredential.roomId], ["push", backupCredential.roomId], ["release", "token"],
+  ]);
+  assert.equal(j.calls.some(([, room]) => room === issuedRoomId), false, "今の部屋へは何も送らない");
+  assert.equal(j.oldTimers.size, 0, "旧部屋のポーリング・送信・再試行の予約を解除する");
+  assert.equal(j.cleared(), 1, "戻すと今の部屋の内容が復元先へ入るので取り消しは消す");
+  assert.equal(j.undo(), undefined);
+  assert.equal(j.quiz(), null);
+  assert.equal(j.selected(), 0);
+  assert.match(j.sandbox.syncStatus, /同期先に切り替えて復元しました（2語）/);
+  assert.equal(j.status(), j.sandbox.syncStatus, "取り込み画面にも結果を出す");
+});
+
+test("JSON読み込み: 切り替えたがバックアップの同期先へ保存できなかったら、成功とは伝えない", async () => {
+  const j = await chooseSwitch();
+  j.sandbox.unlock();
+  j.sandbox.pushFails = true;
+  await j.run();
+  assert.equal(j.sandbox.activeRoomId, backupCredential.roomId);
+  assert.match(j.sandbox.syncStatus, /サーバーへの保存に失敗しました/);
+});
+
+test("JSON読み込み: 資格情報を書けたあとに表示の更新で失敗しても、端末の中身を復元先に合わせる", async () => {
+  const j = await chooseSwitch();
+  j.sandbox.unlock();
+  j.sandbox.applySyncIdentityUi = () => { throw new Error("render"); };
+  await j.run();
+  assert.equal(j.sandbox.activeRoomId, backupCredential.roomId);
+  assert.deepEqual(JSON.parse(JSON.stringify(j.state().words.map((w) => w.term))), ["apple", "remote"]);
+});
+
+test("JSON読み込み: 「コードは使わない」なら通常の置き換えになり、置き換え後に切り替えを確認しない", async () => {
+  const j = await chooseSwitch();
+  j.cancel();
+  assert.equal(j.button.textContent, "置き換える");
+  assert.equal(j.elements.importCancelButton.textContent, "キャンセル");
+  assert.match(j.elements.importConfirmText.textContent, /読み込んだ1語で置き換えます/);
+  j.finishSave();
+  await j.run();
+  assert.equal(j.state().words[0].term, "apple");
+  assert.equal(j.elements.importConfirmBar.hidden, true);
+  assert.equal(j.sandbox.activeRoomId, issuedRoomId);
+  assert.deepEqual(j.calls, []);
+});
+
+for (const [label, prepare, expected] of [
+  ["選択後に同期先が変わった", (j) => { j.sandbox.activeRoomId = `wr_${"3".repeat(32)}`; }, []],
+  ["今の同期先へ送っていない変更がある", (j) => { j.sandbox.syncState.dirtyGen += 1; }, []],
+  ["GET を待つ間に解答して送信予約が立った", (j) => { j.sandbox.onGet = () => { j.sandbox.syncState.pushTimer = 9; }; }, [["claim", "recover"], ["GET", backupCredential.roomId], ["release", "token"]]],
+  ["排他を取得できない", (j) => { j.sandbox.acquireIdentityClaim = async () => ""; }, []],
+  ["バックアップの部屋を確認できない", (j) => { j.sandbox.remoteStatus = 403; }, [["claim", "recover"], ["GET", backupCredential.roomId], ["release", "token"]]],
+  ["GET を待つ間に同期先が変わった", (j) => { j.sandbox.onGet = () => { j.sandbox.activeRoomId = `wr_${"3".repeat(32)}`; }; }, [["claim", "recover"], ["GET", backupCredential.roomId], ["release", "token"]]],
+]) {
+  test(`JSON読み込み: ${label}ときは、端末の内容も同期先も変えない`, async () => {
+    const j = await chooseSwitch();
+    j.sandbox.unlock();
+    const before = j.sandbox.activeRoomId;
+    prepare(j);
+    const roomAtConfirm = j.sandbox.activeRoomId;
+    await j.run();
+    assert.deepEqual(j.calls, expected);
+    assert.equal(j.state().words[0].term, "old");
+    assert.equal(j.cleared(), 0, "直前の取り消しを消さない");
+    assert.equal(j.sandbox.activeRoomId, label.includes("変わった") ? j.sandbox.activeRoomId : before);
+    assert.notEqual(j.sandbox.activeRoomId, backupCredential.roomId);
+    assert.ok(roomAtConfirm);
+  });
+}
+
+test("JSON読み込み: 同期先が無い端末は今までどおり置き換えのあとに「接続する」を確認する", async () => {
+  const j = jsonImportSandbox("");
+  await j.select(backupCredential);
+  assert.equal(j.button.textContent, "置き換える");
+  j.finishSave();
+  await j.run();
+  assert.equal(j.state().words[0].term, "apple");
+  assert.equal(j.button.textContent, "接続する");
+  assert.match(j.elements.importConfirmText.textContent, /新方式の同期に接続しますか/);
+});
+
+test("JSON読み込み: 同じ部屋のコードなら置き換えだけで、確認を足さない", async () => {
+  const j = jsonImportSandbox(backupCredential.roomId);
+  await j.select(backupCredential);
+  assert.equal(j.button.textContent, "置き換える");
+  j.finishSave();
+  await j.run();
+  assert.equal(j.state().words[0].term, "apple");
+  assert.equal(j.elements.importConfirmBar.hidden, true);
+  assert.deepEqual(j.calls, []);
 });
 
 // ============================================================================
