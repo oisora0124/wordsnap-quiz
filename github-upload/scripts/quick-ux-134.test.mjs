@@ -152,8 +152,9 @@ function makeResultSandbox({ result, initialActive = "quiz" }) {
       className: "",
       type: "",
       focusCount: 0,
+      style: { setProperty() {} },
       append(...items) {
-        for (const item of items) item.parentElement = this;
+        for (const item of items) if (typeof item === "object") item.parentElement = this;
         this.children.push(...items);
       },
       containsNode(target) {
@@ -193,6 +194,7 @@ function makeResultSandbox({ result, initialActive = "quiz" }) {
     startFlashcardsFromIds() {},
     renderQuiz() {},
     playSound() {},
+    countUp() {},
   };
   vm.createContext(sandbox);
   vm.runInContext(
