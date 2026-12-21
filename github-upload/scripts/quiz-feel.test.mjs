@@ -14,6 +14,69 @@ function extractFunction(name) {
 }
 
 const reducedMotion = extractFunction("prefersReducedMotion");
+const navigateStep = extractFunction("navigateStep");
+
+function navigateHarness({ active = "import", reduced = false, startViewTransition } = {}) {
+  const calls = [];
+  const document = { documentElement: { dataset: {} } };
+  if (startViewTransition) document.startViewTransition = startViewTransition;
+  const context = {
+    document,
+    window: { matchMedia: () => ({ matches: reduced }) },
+    setActiveStep: (id, options) => calls.push([id, options]),
+  };
+  new vm.Script(`let activeStepId = ${JSON.stringify(active)};\nconst STEP_IDS = ["import", "library", "quiz", "stats", "settings"];\n${reducedMotion}\n${navigateStep}\nglobalThis.__navigateStep = navigateStep;`).runInNewContext(context);
+  return { ...context, calls, navigate: (id, options) => context.__navigateStep(id, options) };
+}
+
+test("navigateStep は View Transitions が無ければ直接切り替える", () => {
+  const harness = navigateHarness();
+  harness.navigate("quiz", { scroll: true });
+  assert.deepEqual(harness.calls, [["quiz", { scroll: true }]]);
+});
+
+test("navigateStep は視差効果を減らす設定なら View Transitions を使わない", () => {
+  let transitions = 0;
+  const harness = navigateHarness({ reduced: true, startViewTransition: () => { transitions += 1; } });
+  harness.navigate("quiz");
+  assert.equal(transitions, 0);
+  assert.equal(harness.calls.length, 1);
+});
+
+test("navigateStep はタブ方向を設定し、遷移完了後に消す", async () => {
+  for (const [active, target, direction] of [["import", "quiz", "forward"], ["settings", "library", "back"]]) {
+    let finish;
+    const finished = new Promise((resolve) => { finish = resolve; });
+    let dataset;
+    const harness = navigateHarness({
+      active,
+      startViewTransition: (callback) => {
+        callback();
+        dataset = harness.document.documentElement.dataset;
+        return { finished };
+      },
+    });
+    harness.navigate(target);
+    assert.equal(dataset.stepDir, direction);
+    finish();
+    await finished;
+    await Promise.resolve();
+    assert.equal(dataset.stepDir, undefined);
+  }
+});
+
+test("navigateStep は同じタブなら View Transitions を使わない", () => {
+  let transitions = 0;
+  const harness = navigateHarness({ active: "quiz", startViewTransition: () => { transitions += 1; } });
+  harness.navigate("quiz");
+  assert.equal(transitions, 0);
+  assert.equal(harness.calls.length, 1);
+});
+
+test("ステップタブと表示中パネルに View Transition 名がある", () => {
+  assert.match(html, /\.step-tab\.active\s*\{[^}]*view-transition-name:\s*step-tab-active;/s);
+  assert.match(html, /\[data-step-panel\]:not\(\[hidden\]\)\s*\{[^}]*view-transition-name:\s*step-panel;/s);
+});
 
 test("countUp は動きを減らす設定ならすぐ最終値を表示する", () => {
   const el = { textContent: "" };
