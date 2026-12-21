@@ -432,6 +432,51 @@ test("IPを変えても全体上限で止まる", async () => {
   }
 });
 
+test("全体の日次上限90通の後は通知せず、投稿は保存する", async () => {
+  const fetchStub = captureFetch();
+  const realNow = Date.now;
+  const start = realNow();
+  try {
+    const db = new FakeD1();
+    for (let i = 0; i < 91; i += 1) {
+      // 15分ごとに進め、時間上限を通しつつ24時間以内に日次枠を使い切る。
+      Date.now = () => start + i * 15 * 60 * 1000;
+      const { response } = await post(db, { message: `日次${i}` }, {
+        env: RESEND_ENV,
+        headers: { "CF-Connecting-IP": `198.51.100.${i}` },
+      });
+      assert.equal(response.status, 200);
+    }
+    assert.equal(db.inserted.length, 91, "91件目も保存されること");
+    assert.equal(fetchStub.calls.length, 90, "91件目はメールを出さないこと");
+    const daily = db.limitRows().find((row) => row.rl_key === "fb-mail-day:all");
+    assert.equal(Number(daily?.count), 90, "時間ごとの掃除後も日次カウンターが残ること");
+  } finally {
+    Date.now = realNow;
+    fetchStub.restore();
+  }
+});
+
+test("日次窓が24時間明けたら再び送れる", async () => {
+  const fetchStub = captureFetch();
+  try {
+    const db = new FakeD1();
+    db.db
+      .prepare("INSERT INTO rate_limits (rl_key, window_start, count) VALUES (?, ?, ?)")
+      .run("fb-mail-day:all", Date.now() - 24 * 60 * 60 * 1000, 90);
+    const { response } = await post(db, { message: "日次窓明け" }, { env: RESEND_ENV });
+    assert.equal(response.status, 200);
+    assert.equal(fetchStub.calls.length, 1, "24時間後はメールを送れること");
+    assert.equal(
+      Number(db.limitRows().find((row) => row.rl_key === "fb-mail-day:all")?.count),
+      1,
+      "日次カウンターを新しい窓で数え直すこと",
+    );
+  } finally {
+    fetchStub.restore();
+  }
+});
+
 test("上限を確認できないときは送らない（メールだけ fail-closed）", async () => {
   // rate_limits が読めないまま送ると、公開・無認証の投稿口が無制限の送信路になる。
   // 通知を見送っても投稿は D1 に残るので、要望そのものは失われない。
@@ -480,7 +525,8 @@ test("胡椒があればIPキーはHMACになり、素のSHA-256と一致しな�
         env,
         headers: { "CF-Connecting-IP": "203.0.113.1" },
       });
-      return db.limitRows().map((row) => row.rl_key).find((key) => key !== "fb-mail:all");
+      return db.limitRows().map((row) => row.rl_key)
+        .find((key) => /^fb-mail:[0-9a-f]{16}$/.test(key));
     };
     const plain = await ipKey(RESEND_ENV);
     const peppered = await ipKey({ ...RESEND_ENV, FEEDBACK_RATE_LIMIT_SECRET: "pepper" });
