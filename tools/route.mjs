@@ -34,7 +34,7 @@ const LOG_PATH = resolve(dirname(SCRIPT_PATH), "../docs/orchestration/routing-lo
 // A の直接処理・C の比較審査・D の作成は Astra。主な実装・案出しと A/D のレビューは Sol。
 // Luna の既定の担当は B の量産と C の第2案。配列内は優先順。
 const ROLES = {
-  important: ["gpt-6.2-astra"],
+  important: ["gpt-6.3-astra"],
   standard: ["gpt-6.2-sol"],
   light: ["gpt-6-luna", "gpt-5.6-luna"],
 };

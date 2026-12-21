@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { decideMode, normalizeOutcome, routeModels, summarizeStats } from "./route.mjs";
 
-const ASTRA = "gpt-6.2-astra";
+const ASTRA = "gpt-6.3-astra";
 const SOL = "gpt-6.2-sol";
 const LUNA = "gpt-6-luna";
 const LUNA_BACKUP = "gpt-5.6-luna";
