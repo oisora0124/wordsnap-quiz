@@ -24,6 +24,7 @@ function navigateHarness({ active = "import", reduced = false, startViewTransiti
     document,
     window: { matchMedia: () => ({ matches: reduced }) },
     setActiveStep: (id, options) => calls.push([id, options]),
+    elements: { stepPanels: ["import", "library", "quiz", "stats", "settings"].map((stepPanel) => ({ dataset: { stepPanel } })) },
   };
   new vm.Script(`let activeStepId = ${JSON.stringify(active)};\nconst STEP_IDS = ["import", "library", "quiz", "stats", "settings"];\n${reducedMotion}\n${navigateStep}\nglobalThis.__navigateStep = navigateStep;`).runInNewContext(context);
   return { ...context, calls, navigate: (id, options) => context.__navigateStep(id, options) };
@@ -43,25 +44,21 @@ test("navigateStep は視差効果を減らす設定なら View Transitions を�
   assert.equal(harness.calls.length, 1);
 });
 
-test("navigateStep はタブ方向を設定し、遷移完了後に消す", async () => {
+test("navigateStep は行き先の画面だけに向きを付け、中断されてもエラーにしない", async () => {
   for (const [active, target, direction] of [["import", "quiz", "forward"], ["settings", "library", "back"]]) {
-    let finish;
-    const finished = new Promise((resolve) => { finish = resolve; });
-    let dataset;
     const harness = navigateHarness({
       active,
       startViewTransition: (callback) => {
         callback();
-        dataset = harness.document.documentElement.dataset;
-        return { finished };
+        return { ready: Promise.reject(new Error("Transition was skipped")) };
       },
     });
     harness.navigate(target);
-    assert.equal(dataset.stepDir, direction);
-    finish();
-    await finished;
-    await Promise.resolve();
-    assert.equal(dataset.stepDir, undefined);
+    await new Promise((resolve) => setImmediate(resolve)); // 未処理の拒否ならここでテストが落ちる
+    assert.equal(harness.calls.length, 1);
+    for (const panel of harness.elements.stepPanels) {
+      assert.equal(panel.dataset.stepEnter, panel.dataset.stepPanel === target ? direction : undefined);
+    }
   }
 });
 
@@ -73,9 +70,11 @@ test("navigateStep は同じタブなら View Transitions を使わない", () =
   assert.equal(harness.calls.length, 1);
 });
 
-test("ステップタブと表示中パネルに View Transition 名がある", () => {
+test("切り替え中もタップできるよう、View Transitions の対象はタブの下地だけにする", () => {
   assert.match(html, /\.step-tab\.active\s*\{[^}]*view-transition-name:\s*step-tab-active;/s);
-  assert.match(html, /\[data-step-panel\]:not\(\[hidden\]\)\s*\{[^}]*view-transition-name:\s*step-panel;/s);
+  assert.match(html, /\nhtml\s*\{\s*view-transition-name:\s*none;/);
+  assert.match(html, /html::view-transition\s*\{\s*pointer-events:\s*none;/);
+  assert.deepEqual([...html.matchAll(/view-transition-name:\s*([\w-]+)/g)].map((m) => m[1]).sort(), ["none", "step-tab-active"]);
 });
 
 test("countUp は動きを減らす設定ならすぐ最終値を表示する", () => {
