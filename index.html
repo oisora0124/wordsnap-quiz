@@ -7486,7 +7486,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.165</span>
+        <span class="app-footer-version">バージョン 1.0.166</span>
         <span class="app-footer-note">
           ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
         </span>
@@ -7672,7 +7672,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.165";
+  const APP_REV = "1.0.166";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -24742,6 +24742,27 @@ async function flushPendingSyncPushBeforeSwitch() {
   return syncSendGuardHolds(guard);
 }
 
+// 未送信が残っていて切り替えを止めたときの記録。同じ切り替え先で、その後に編集が無ければ、次の操作で進む。
+let pendingSyncSwitchWarning = null;
+
+function syncSwitchWarningFor(newId) {
+  const warning = pendingSyncSwitchWarning;
+  if (warning?.newId === newId && warning.requestGen === syncState.requestGen &&
+      warning.expectedSyncId === syncRequestRoute().expectedSyncId) return warning;
+  return null;
+}
+
+function shouldPauseSyncSwitch(newId, expectedSyncId, warning) {
+  const { pushing, pushQueued, pushTimer, retryTimer, persistInFlight,
+    dirtyGen, syncedGen, persistEditGen, syncedEditGen, requestGen } = syncState;
+  if (!expectedSyncId || !(pushing || pushQueued || pushTimer || retryTimer || persistInFlight > 0 ||
+      dirtyGen !== syncedGen || persistEditGen !== syncedEditGen)) return false;
+  if (warning && warning.dirtyGen === dirtyGen && warning.persistEditGen === persistEditGen) return false;
+  pendingSyncSwitchWarning = { newId, expectedSyncId, requestGen, dirtyGen, persistEditGen };
+  setSyncStatus("まだ送れていない変更があります。通信を確かめて少し待つか、このまま切り替えるなら、もう一度切り替えの操作をしてください。", "error");
+  return true;
+}
+
 function scheduleSyncRetry(requestGen, requestedId, retryAttempt) {
   // 通信障害時だけ最大2回。世代とIDを固定し、キー切替後は絶対に送らない。
   const currentIdentity = typeof syncRequestRoute === "function"
@@ -25358,6 +25379,13 @@ async function switchNativeV2ToForeignLegacy(foreignId, expectedRoomId) {
 
   let remote;
   setSyncBusy(true);
+  const requestGen = syncState.requestGen;
+  const warning = syncSwitchWarningFor(foreignId);
+  if ((syncState.pushTimer && !(await flushPendingSyncPushBeforeSwitch())) ||
+      shouldPauseSyncSwitch(foreignId, expectedRoomId, warning)) {
+    setSyncBusy(false);
+    return false;
+  }
   try {
     setSyncStatus("リンク先のデータを安全に確認しています…");
     remote = await loadForeignLegacyStateForNativeSwitch(foreignId);
@@ -25378,8 +25406,9 @@ async function switchNativeV2ToForeignLegacy(foreignId, expectedRoomId) {
     );
     return false;
   }
-  if (getActiveV2Credential()?.roomId !== expectedRoomId ||
-      (syncState.pushTimer && !(await flushPendingSyncPushBeforeSwitch()))) {
+  if (requestGen !== syncState.requestGen || getActiveV2Credential()?.roomId !== expectedRoomId ||
+      (syncState.pushTimer && !(await flushPendingSyncPushBeforeSwitch())) ||
+      shouldPauseSyncSwitch(foreignId, expectedRoomId, warning)) {
     releaseIdentityClaim(claimToken);
     setSyncBusy(false);
     return false;
@@ -25450,6 +25479,8 @@ async function switchNativeV2ToForeignLegacy(foreignId, expectedRoomId) {
         gen: syncState.requestGen,
       });
     }
+    syncState.syncedGen = syncState.dirtyGen;
+    syncState.syncedEditGen = syncState.persistEditGen;
     return true;
   } catch {
     const restored = await restoreNativeV2AfterFailedLegacySwitch(
@@ -25491,7 +25522,7 @@ function showSyncSwitchConfirm(foreignId, ownId) {
       if (elements.syncSwitchKeepButton) elements.syncSwitchKeepButton.disabled = false;
       if (!switched) return;
     } else {
-      await adoptForeignSyncId(foreignId);
+      if (await adoptForeignSyncId(foreignId) === "pending") return;
     }
     banner.hidden = true;
   });
@@ -25602,8 +25633,11 @@ async function issueNewSyncId() {
 // この間の同期（取得・送信・接続）を止める。待ちの途中でさらに別のキーへ切り替えたときは、
 // 最初の戻り先を引き継ぐ（読み込めていない途中のキーへ戻さない）。
 async function adoptForeignSyncId(newId) {
+  // 送信を待っている間に別の操作が出した警告は、今回の操作では確認済みにならない。
+  const warning = syncSwitchWarningFor(newId);
   if (syncState.pushTimer && !(await flushPendingSyncPushBeforeSwitch())) return;
   const startRoute = syncRequestRoute();
+  if (shouldPauseSyncSwitch(newId, startRoute.expectedSyncId, warning)) return "pending";
   const origin = syncState.adoptInFlight?.origin || {
     oldId: startRoute.legacyId,
     oldRev: syncState.rev,
@@ -25660,6 +25694,8 @@ async function adoptForeignSyncId(newId) {
     currentQuiz = null;
     selectedIds.clear();
     persistAppState();
+    syncState.syncedGen = syncState.dirtyGen;
+    syncState.syncedEditGen = syncState.persistEditGen;
     syncState.applyingRemote = false;
     renderAll();
     startSyncPolling();
@@ -26190,8 +26226,9 @@ function initWordsnapSync() {
   });
   // 【別の端末と同じキーで同期】貼り付けたキー/リンクへ、URLバナーと同じ安全経路
   // （adoptForeignSyncId：push無しでpull→本人が選んだときだけ合流）で切り替える。
-  elements.syncJoinButton?.addEventListener("click", () => {
-    const id = extractSyncIdFromJoinInput(elements.syncJoinInput?.value);
+  elements.syncJoinButton?.addEventListener("click", async () => {
+    const input = elements.syncJoinInput?.value;
+    const id = extractSyncIdFromJoinInput(input);
     if (!id) {
       setSyncStatus("キーを読み取れませんでした。個人キー（英数字・ハイフン・アンダーバー）か、?w= 付きの個人リンクを貼り付けてください。", "error");
       return;
@@ -26211,8 +26248,8 @@ function initWordsnapSync() {
       );
       return;
     }
-    if (elements.syncJoinInput) elements.syncJoinInput.value = "";
-    adoptForeignSyncId(id);
+    if (await adoptForeignSyncId(id) === "pending") return;
+    if (elements.syncJoinInput && elements.syncJoinInput.value === input) elements.syncJoinInput.value = "";
   });
   // 入力を書き換えたら2段階確認を解除する（前の入力への「確定」が別のキーに効かないように）
   elements.syncJoinInput?.addEventListener("input", () => {
