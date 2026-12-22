@@ -6696,7 +6696,7 @@ accurate 正確な"
                 <ul id="quizSetupDetails" class="settings-desc quiz-setup-details" hidden>
                   <li><strong>この設定で出題：</strong>上の単語帳・範囲を、習得済みも含めて1周します。例文問題は初期値では出さず、「一部」か「全部」を選んだ場合だけ含めます。</li>
                   <li><strong>クイズを始める（おまかせ）：</strong>覚えていない単語を自動で選び、エンドレスに出題します。</li>
-                  <li><strong>苦手だけ／今日の復習：</strong>正答率80%未満の誤答歴がある単語、または復習日が来た単語だけを1周します。</li>
+                  <li><strong>苦手だけ／今日の復習：</strong>直近5回の解答で正答率が80%未満の単語、または復習日が来た単語だけを1周します。</li>
                   <li><strong>やさしい順：</strong>未着手の単語をCEFRのA1→C2順で1周します。未判定の単語は最後です。</li>
                   <li><strong>出題の向き：</strong>4択クイズ全体（おまかせ・この設定で出題・今日の復習・苦手だけ など）に適用されます。日→英は日本語の意味を見て英単語を選ぶ形式です。ミックスは、おまかせでは1問ごと、それ以外はセッション開始時に向きが決まります。例文問題とフラッシュカードは形式が違うため対象外です。また、フラッシュカードで覚えた語を確かめる回だけは、設定に関わらず英→日で出ます。</li>
                   <li><strong>取り違えた語：</strong>間違えて選んだ語の組を覚えて、次から選択肢に1つ混ぜます。正解が続くと外れます（この端末だけに保存）。</li>
@@ -7487,7 +7487,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.166</span>
+        <span class="app-footer-version">バージョン 1.0.167</span>
         <span class="app-footer-note">
           ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
         </span>
@@ -7673,7 +7673,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.166";
+  const APP_REV = "1.0.167";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -31089,10 +31089,17 @@ function eligibleSrsWords(words = quizSelectedDeckWords(), now = Date.now()) {
     });
 }
 
-// 一度でも誤答し、かつ正答率80%未満の語だけを既存の定着度順で復習する。
-// 未出題語は含めないため、「苦手だけ」という表示と実際の対象が一致する。
+// 直近5回の解答に誤答があり、正答率80%未満の語だけを既存の定着度順で復習する。
+// 通算で数えると、最初に何度も間違えた語が、覚えたあとも長く苦手に残るため。
+// 履歴の無い古いデータの語だけは、通算の記録で判定する。
+function isDifficultWord(word) {
+  const recent = (word.history || []).slice(-5);
+  if (recent.length === 0) return word.stats.wrong > 0 && wordAccuracy(word) < 0.8;
+  return recent.filter((entry) => entry.correct).length / recent.length < 0.8;
+}
+
 function difficultQuizWords(words = quizSelectedDeckWords()) {
-  return words.filter((word) => word.stats.wrong > 0 && wordAccuracy(word) < 0.8);
+  return words.filter(isDifficultWord);
 }
 
 function startDifficultQuiz(words = difficultQuizWords()) {

@@ -461,6 +461,29 @@ test("苦手語: 履歴が無い語は入れない（stats だけで判定しな
   assert.deepEqual(Array.from(w.rows()), ["hasHistory:33"]);
 });
 
+test("苦手だけ解く: 直近5回の解答で決め、履歴の無い語だけ通算で決める", () => {
+  const word = (id, marks, stats) => ({
+    id,
+    stats: stats ?? { correct: marks.split("o").length - 1, wrong: marks.split("x").length - 1 },
+    history: [...marks].map((mark) => ({ correct: mark === "o" })),
+  });
+  const words = [
+    word("recovered", "xxxooooo"), // 通算63%でも、直近5回は全問正解
+    word("one_miss_in_5", "xxxoooox"), // 直近5回は80%ちょうど
+    word("slipping", "ooooooooooxxo"), // 通算85%でも、直近5回は60%
+    word("first_miss", "x"),
+    word("untouched", ""),
+    word("old_weak", "", { correct: 1, wrong: 3 }),
+    word("old_good", "", { correct: 9, wrong: 1 }),
+  ];
+  const sandbox = { words };
+  new Script([
+    ...["wordAccuracy", "isDifficultWord", "difficultQuizWords"].map(extractFunction),
+    "globalThis.ids = difficultQuizWords(words).map((w) => w.id).join();",
+  ].join("\n")).runInNewContext(sandbox);
+  assert.equal(sandbox.ids, "slipping,first_miss,old_weak");
+});
+
 // ---------------------------------------------------------------------------
 // 4周目（1.0.104）で挙がった経路
 // ---------------------------------------------------------------------------
