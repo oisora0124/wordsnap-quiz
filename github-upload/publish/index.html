@@ -6323,6 +6323,7 @@ body.tutorial-open {
           <strong>いまの引き継ぎコードを控えていない場合、切り替え前のデータへ戻れなくなります。</strong>
           確認するまでリンク先へは何も送信しません。
         </p>
+        <p id="syncSwitchWarning" class="sync-switch-text" hidden></p>
         <div class="sync-switch-actions">
           <button id="syncSwitchAdoptButton" class="secondary danger" type="button">このリンクのデータに切り替える</button>
           <button id="syncSwitchKeepButton" class="ghost" type="button">元のデータのまま使う</button>
@@ -18430,6 +18431,7 @@ const elements = {
   telemetryOptoutToggle: document.querySelector("#telemetryOptoutToggle"),
   syncSwitchBanner: document.querySelector("#syncSwitchBanner"),
   syncSwitchAdoptButton: document.querySelector("#syncSwitchAdoptButton"),
+  syncSwitchWarning: document.querySelector("#syncSwitchWarning"),
   syncSwitchKeepButton: document.querySelector("#syncSwitchKeepButton"),
   syncMergeBanner: document.querySelector("#syncMergeBanner"),
   syncMergeCount: document.querySelector("#syncMergeCount"),
@@ -24738,7 +24740,9 @@ function flushPendingSyncPush() {
 async function flushPendingSyncPushBeforeSwitch() {
   // 送信を待つ間に別の切り替えが先に確定した場合は、後から上書きしない。
   const guard = { gen: syncState.requestGen, target: syncRequestRoute().expectedSyncId };
-  await flushPendingSyncPush();
+  // 起動時の保存だけでも未送信の印は付く。予約が無くても一度送って確かめる。
+  if (syncState.pushTimer) await flushPendingSyncPush();
+  else if (!syncState.pushing) await pushWordsnapState();
   return syncSendGuardHolds(guard);
 }
 
@@ -24752,14 +24756,25 @@ function syncSwitchWarningFor(newId) {
   return null;
 }
 
-function shouldPauseSyncSwitch(newId, expectedSyncId, warning) {
+function hasUnsentSyncChanges() {
   const { pushing, pushQueued, pushTimer, retryTimer, persistInFlight,
-    dirtyGen, syncedGen, persistEditGen, syncedEditGen, requestGen } = syncState;
-  if (!expectedSyncId || !(pushing || pushQueued || pushTimer || retryTimer || persistInFlight > 0 ||
-      dirtyGen !== syncedGen || persistEditGen !== syncedEditGen)) return false;
+    dirtyGen, syncedGen, persistEditGen, syncedEditGen } = syncState;
+  return Boolean(pushing || pushQueued || pushTimer || retryTimer || persistInFlight > 0 ||
+    dirtyGen !== syncedGen || persistEditGen !== syncedEditGen);
+}
+
+function shouldPauseSyncSwitch(newId, expectedSyncId, warning) {
+  const { dirtyGen, persistEditGen, requestGen } = syncState;
+  if (!expectedSyncId || !hasUnsentSyncChanges()) return false;
   if (warning && warning.dirtyGen === dirtyGen && warning.persistEditGen === persistEditGen) return false;
   pendingSyncSwitchWarning = { newId, expectedSyncId, requestGen, dirtyGen, persistEditGen };
-  setSyncStatus("まだ送れていない変更があります。通信を確かめて少し待つか、このまま切り替えるなら、もう一度切り替えの操作をしてください。", "error");
+  const message = "まだ送れていない変更があります。通信を確かめて少し待つか、このまま切り替えるなら、もう一度切り替えの操作をしてください。";
+  setSyncStatus(message, "error");
+  // 同期の表示は設定の中にしか無いので、共有リンクのバナーにも出す。
+  if (elements.syncSwitchWarning) {
+    elements.syncSwitchWarning.textContent = message;
+    elements.syncSwitchWarning.hidden = false;
+  }
   return true;
 }
 
@@ -25381,7 +25396,7 @@ async function switchNativeV2ToForeignLegacy(foreignId, expectedRoomId) {
   setSyncBusy(true);
   const requestGen = syncState.requestGen;
   const warning = syncSwitchWarningFor(foreignId);
-  if ((syncState.pushTimer && !(await flushPendingSyncPushBeforeSwitch())) ||
+  if ((hasUnsentSyncChanges() && !(await flushPendingSyncPushBeforeSwitch())) ||
       shouldPauseSyncSwitch(foreignId, expectedRoomId, warning)) {
     setSyncBusy(false);
     return false;
@@ -25407,7 +25422,7 @@ async function switchNativeV2ToForeignLegacy(foreignId, expectedRoomId) {
     return false;
   }
   if (requestGen !== syncState.requestGen || getActiveV2Credential()?.roomId !== expectedRoomId ||
-      (syncState.pushTimer && !(await flushPendingSyncPushBeforeSwitch())) ||
+      (hasUnsentSyncChanges() && !(await flushPendingSyncPushBeforeSwitch())) ||
       shouldPauseSyncSwitch(foreignId, expectedRoomId, warning)) {
     releaseIdentityClaim(claimToken);
     setSyncBusy(false);
@@ -25479,8 +25494,6 @@ async function switchNativeV2ToForeignLegacy(foreignId, expectedRoomId) {
         gen: syncState.requestGen,
       });
     }
-    syncState.syncedGen = syncState.dirtyGen;
-    syncState.syncedEditGen = syncState.persistEditGen;
     return true;
   } catch {
     const restored = await restoreNativeV2AfterFailedLegacySwitch(
@@ -25514,17 +25527,19 @@ function showSyncSwitchConfirm(foreignId, ownId) {
   elements.syncSwitchAdoptButton?.addEventListener("click", async () => {
     // ローカル表示をリンク先の内容で置き換える破壊的操作なので、2段階タップで確定する
     if (!armDangerButton(elements.syncSwitchAdoptButton, "もう一度押すと切り替え")) return;
-    if (retireRoomId) {
-      elements.syncSwitchAdoptButton.disabled = true;
-      if (elements.syncSwitchKeepButton) elements.syncSwitchKeepButton.disabled = true;
-      const switched = await switchNativeV2ToForeignLegacy(foreignId, retireRoomId);
+    if (elements.syncSwitchWarning) elements.syncSwitchWarning.hidden = true;
+    // 確定後は待っている間に「元のデータのまま使う」を押しても取り消せないので、押せなくしておく。
+    elements.syncSwitchAdoptButton.disabled = true;
+    if (elements.syncSwitchKeepButton) elements.syncSwitchKeepButton.disabled = true;
+    try {
+      const switched = retireRoomId
+        ? await switchNativeV2ToForeignLegacy(foreignId, retireRoomId)
+        : await adoptForeignSyncId(foreignId) !== "pending";
+      if (switched) banner.hidden = true;
+    } finally {
       elements.syncSwitchAdoptButton.disabled = false;
       if (elements.syncSwitchKeepButton) elements.syncSwitchKeepButton.disabled = false;
-      if (!switched) return;
-    } else {
-      if (await adoptForeignSyncId(foreignId) === "pending") return;
     }
-    banner.hidden = true;
   });
   elements.syncSwitchKeepButton?.addEventListener("click", () => {
     banner.hidden = true;
@@ -25635,7 +25650,7 @@ async function issueNewSyncId() {
 async function adoptForeignSyncId(newId) {
   // 送信を待っている間に別の操作が出した警告は、今回の操作では確認済みにならない。
   const warning = syncSwitchWarningFor(newId);
-  if (syncState.pushTimer && !(await flushPendingSyncPushBeforeSwitch())) return;
+  if (hasUnsentSyncChanges() && !(await flushPendingSyncPushBeforeSwitch())) return;
   const startRoute = syncRequestRoute();
   if (shouldPauseSyncSwitch(newId, startRoute.expectedSyncId, warning)) return "pending";
   const origin = syncState.adoptInFlight?.origin || {
@@ -25665,16 +25680,6 @@ async function adoptForeignSyncId(newId) {
     setSyncStatus("サーバー保存が使えない状態です（https のリンクから開いてください）。", "error");
     return;
   }
-  // 【合流用スナップショット】置き換えで消える前のローカル状態をメモリ内に控える。
-  // localStorage 等へは保存しない（リロードで消える＝放置は「合流しない」扱い）。
-  let priorWordCount = 0;
-  let priorSnapshot = null;
-  try {
-    priorWordCount = Array.isArray(appState?.words) ? appState.words.length : 0;
-    priorSnapshot = priorWordCount > 0 ? snapshotState() : null;
-  } catch {
-    priorSnapshot = null; // スナップショット失敗時は合流の提案だけを諦める（切り替えは続行）
-  }
   setSyncBusy(true);
   setSyncStatus("切り替え先のデータを読み込んでいます…");
   let remote;
@@ -25685,6 +25690,17 @@ async function adoptForeignSyncId(newId) {
     syncState.adoptInFlight = null;
     syncState.rev = Number(remote.stateRev) || 0;
     syncState.connected = true;
+    // 読み込みを待つ間の解答も残るよう、置き換えの直前に控える。
+    // 【合流用スナップショット】置き換えで消える前のローカル状態をメモリ内に控える。
+    // localStorage 等へは保存しない（リロードで消える＝放置は「合流しない」扱い）。
+    let priorWordCount = 0;
+    let priorSnapshot = null;
+    try {
+      priorWordCount = Array.isArray(appState?.words) ? appState.words.length : 0;
+      priorSnapshot = priorWordCount > 0 ? snapshotState() : null;
+    } catch {
+      priorSnapshot = null; // スナップショット失敗時は合流の提案だけを諦める（切り替えは続行）
+    }
     // applyingRemote 中の persist は再pushしない（切り替え先の内容をそのまま採用するため）
     syncState.applyingRemote = true;
     appState = normalizeState(remote.state || defaultState());
@@ -25694,8 +25710,6 @@ async function adoptForeignSyncId(newId) {
     currentQuiz = null;
     selectedIds.clear();
     persistAppState();
-    syncState.syncedGen = syncState.dirtyGen;
-    syncState.syncedEditGen = syncState.persistEditGen;
     syncState.applyingRemote = false;
     renderAll();
     startSyncPolling();
