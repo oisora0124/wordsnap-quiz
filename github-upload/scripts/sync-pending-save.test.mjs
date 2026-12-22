@@ -135,7 +135,7 @@ function sandbox() {
       return add.length > 0;
     },
     recordVerifiedSync: () => {},
-    setSyncStatus: (m) => { ctx.status = m; },
+    setSyncStatus: (m, mode) => { ctx.status = m; ctx.statusMode = mode; },
     setRestoreHistoryStatus: () => {},
     setSyncBusy: () => {},
     armDangerButton: () => true,
@@ -624,9 +624,12 @@ function legacySwitchSandbox(id = LEGACY) {
   vm.runInContext([
     html.slice(html.indexOf("\nfunction syncRequestRoute("), html.indexOf("\nfunction syncEndpoint(")),
     "let pendingSyncMergeOffer = null, confusionIdentityPending = false;",
+    "let pendingSyncSwitchWarning = null;",
     "let connectedSyncTarget = '', syncTargetHalted = false;",
     ...[
       "adoptForeignSyncId", "hideSyncMergeOffer", "showSyncMergeOffer", "connectWordsnapSync",
+      "syncSwitchWarningFor", "hasUnsentSyncChanges", "shouldPauseSyncSwitch", "switchNativeV2ToForeignLegacy",
+      "showSyncSwitchConfirm", "armDangerButton", "extractSyncIdFromJoinInput",
       "legacySyncEndpoint", "v2SyncEndpoint", "syncRequest", "syncPutState", "buildSyncPayloadState",
       "resetConnectedSyncTarget", "syncTargetChangedElsewhere", "haltSyncForForeignTarget", "syncSendGuardHolds", "syncHeaders",
       "syncStateExceedsLimits", "validSyncGetResponse", "validSyncPutResponse", "staleSyncError", "isStaleSyncError",
@@ -737,8 +740,13 @@ test("旧キーの切り替えは予約済みの PUT を元のキーへ送り、
     const { ctx, states, requests } = legacySwitchSandbox();
     await ctx.pushWordsnapState();
     ctx.appState.words.push({ term: "unsent" });
+    ctx.beginLocalPersist();
+    ctx.endLocalPersist();
     ctx.scheduleSyncPush();
     assert.equal(ctx.syncState.pushTimerWaitingForInterval, true);
+    const local = JSON.stringify(ctx.appState);
+    ctx.localStorage.setItem(ctx.STORAGE_KEY, local);
+    const requestGen = ctx.syncState.requestGen;
 
     const fetch = ctx.fetch;
     let releasePut;
@@ -753,15 +761,230 @@ test("旧キーの切り替えは予約済みの PUT を元のキーへ送り、
     assert.deepEqual(requests.map(([method]) => method), ["PUT"]);
 
     releasePut();
-    await switching;
+    if (failPut) {
+      assert.equal(await switching, "pending");
+      assert.deepEqual(requests.slice(1), [["PUT", LEGACY, ["keep", "unsent"]]]);
+      assert.deepEqual(states.get(LEGACY).words.map(({ term }) => term), ["keep"]);
+      assert.deepEqual(ctx.appState.words.map(({ term }) => term), ["keep", "unsent"]);
+      assert.equal(ctx.localStorage.getItem(ctx.STORAGE_KEY), local);
+      assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), LEGACY);
+      assert.equal(ctx.window.location.searchParams.get("w"), LEGACY);
+      assert.equal(ctx.syncState.id, LEGACY);
+      assert.equal(ctx.syncState.requestGen, requestGen);
+      assert.equal(ctx.elements.syncIdInput.value, LEGACY);
+      assert.equal(ctx.elements.syncSwitchBanner.hidden, undefined);
+      assert.equal(ctx.status, "まだ送れていない変更があります。通信を確かめて少し待つか、このまま切り替えるなら、もう一度切り替えの操作をしてください。");
+      assert.equal(ctx.statusMode, "error");
+      assert.ok(ctx.clock.pending.has(ctx.syncState.retryTimer));
+      ctx.fetch = fetch; // 2回目は送信を待たせない
+      await ctx.adoptForeignSyncId(FOREIGN);
+    } else {
+      await switching;
+      assert.deepEqual(states.get(LEGACY).words.map(({ term }) => term), ["keep", "unsent"]);
+    }
+    // 失敗したときは、2回目の操作でももう一度送ってみてから切り替える
     assert.deepEqual(requests.slice(1), [
-      ["PUT", LEGACY, ["keep", "unsent"]],
+      ...Array(failPut ? 2 : 1).fill(["PUT", LEGACY, ["keep", "unsent"]]),
       ["GET", FOREIGN, undefined],
     ]);
-    if (!failPut) assert.deepEqual(states.get(LEGACY).words.map(({ term }) => term), ["keep", "unsent"]);
     assert.deepEqual(ctx.appState.words.map(({ term }) => term), ["foreign"]);
+    assert.equal(ctx.syncState.id, FOREIGN);
+    assert.equal(ctx.syncState.retryTimer, 0);
+    const count = requests.length;
     await ctx.clock.advance(10000);
-    assert.equal(requests.length, 3);
+    assert.equal(requests.length, count);
+  }
+});
+
+const gets = (requests) => requests.filter(([method]) => method === "GET").map(([, key]) => key);
+
+test("起動時の保存で付いた印だけなら、送って確かめ、警告せずに切り替わる", async () => {
+  const { ctx, requests } = legacySwitchSandbox();
+  ctx.syncState.dirtyGen = 1;
+  ctx.syncState.persistEditGen = 1;
+  assert.notEqual(await ctx.adoptForeignSyncId(FOREIGN), "pending");
+  assert.deepEqual(requests, [["PUT", LEGACY, ["keep"]], ["GET", FOREIGN, undefined]]);
+  assert.equal(ctx.syncState.id, FOREIGN);
+});
+
+test("切り替え先の読み込みを待つ間の変更も、合流用の控えに残る", async () => {
+  const { ctx } = legacySwitchSandbox();
+  const fetch = ctx.fetch;
+  let releaseGet;
+  ctx.fetch = async (endpoint, options) => {
+    await new Promise((resolve) => { releaseGet = resolve; });
+    return fetch(endpoint, options);
+  };
+  const switching = ctx.adoptForeignSyncId(FOREIGN);
+  await settle();
+  ctx.appState.words.push({ term: "answered while waiting" });
+  releaseGet();
+  await switching;
+  assert.deepEqual(ctx.appState.words, [{ term: "foreign" }]);
+  const offer = vm.runInContext("pendingSyncMergeOffer", ctx);
+  assert.deepEqual(offer.snapshot.words.map(({ term }) => term), ["keep", "answered while waiting"]);
+  assert.equal(offer.wordCount, 2);
+});
+
+test("警告後に編集の世代が片方でも進んだら、もう一度止まる", async () => {
+  for (const gen of ["dirtyGen", "persistEditGen"]) {
+    const { ctx, requests } = legacySwitchSandbox();
+    ctx.syncState.dirtyGen = 1;
+    ctx.failPut = true;
+    assert.equal(await ctx.adoptForeignSyncId(FOREIGN), "pending");
+    ctx.syncState[gen] += 1;
+    assert.equal(await ctx.adoptForeignSyncId(FOREIGN), "pending");
+    assert.equal(ctx.syncState.id, LEGACY);
+    assert.deepEqual(gets(requests), []);
+    await ctx.adoptForeignSyncId(FOREIGN);
+    assert.deepEqual(gets(requests), [FOREIGN]);
+  }
+});
+
+test("警告は別の切り替え先や要求の世代には引き継がない", async () => {
+  const { ctx, requests } = legacySwitchSandbox();
+  ctx.failPut = true;
+  ctx.syncState.dirtyGen = 1;
+  assert.equal(await ctx.adoptForeignSyncId(FOREIGN), "pending");
+  assert.equal(await ctx.adoptForeignSyncId(ROOM_B), "pending");
+  ctx.bumpSyncRequestGen();
+  assert.equal(await ctx.adoptForeignSyncId(ROOM_B), "pending");
+  assert.deepEqual(gets(requests), []);
+});
+
+test("送信中・送信の保留・端末保存中・再送待ちは世代が同じでも止まる", async () => {
+  for (const [flag, value] of [["pushing", true], ["pushQueued", true], ["persistInFlight", 1], ["retryTimer", 1]]) {
+    const { ctx, requests } = legacySwitchSandbox();
+    ctx.syncState[flag] = value;
+    ctx.failPut = true;
+    assert.equal(await ctx.adoptForeignSyncId(FOREIGN), "pending", flag);
+    assert.equal(ctx.syncState.id, LEGACY);
+    assert.deepEqual(gets(requests), []);
+  }
+});
+
+test("今の同期先が無いときは未送信の印があっても止まらない", async () => {
+  const { ctx, requests } = legacySwitchSandbox("");
+  ctx.syncState.dirtyGen = 1;
+  ctx.syncState.persistEditGen = 1;
+  await ctx.adoptForeignSyncId(FOREIGN);
+  assert.deepEqual(gets(requests), [FOREIGN]);
+  assert.equal(ctx.syncState.id, FOREIGN);
+});
+
+test("切り替え先を取得できず元のキーへ戻ったら、未送信の世代を保つ", async () => {
+  const { ctx, requests } = legacySwitchSandbox();
+  ctx.failPut = true;
+  ctx.syncState.dirtyGen = 2;
+  ctx.syncState.persistEditGen = 3;
+  ctx.failGet = () => true;
+  assert.equal(await ctx.adoptForeignSyncId(FOREIGN), "pending");
+  await ctx.adoptForeignSyncId(FOREIGN);
+  assert.deepEqual(gets(requests), [FOREIGN, LEGACY]);
+  assert.equal(ctx.syncState.id, LEGACY);
+  assert.equal(ctx.syncState.syncedGen, 0);
+  assert.equal(ctx.syncState.syncedEditGen, 0);
+});
+
+test("共有リンクのバナーと貼り付け欄は警告で残り、もう一度2回押すと切り替わる", async () => {
+  for (const fromLink of [true, false]) {
+    const { ctx, requests } = legacySwitchSandbox();
+    const button = {
+      dataset: {},
+      addEventListener: (event, handler) => { button[event] = handler; },
+    };
+    const banner = ctx.elements.syncSwitchBanner;
+    if (fromLink) {
+      ctx.elements.syncSwitchAdoptButton = button;
+      ctx.elements.syncSwitchWarning = { hidden: true };
+      ctx.elements.syncSwitchKeepButton = { addEventListener() {} };
+      ctx.showSyncSwitchConfirm(FOREIGN, LEGACY);
+    } else {
+      ctx.elements.syncJoinButton = button;
+      ctx.elements.syncJoinInput = { value: FOREIGN };
+      const start = html.indexOf('  elements.syncJoinButton?.addEventListener("click"');
+      const end = html.indexOf("\n  // 入力を書き換えたら", start);
+      assert.ok(start >= 0 && end > start);
+      vm.runInContext(html.slice(start, end), ctx);
+    }
+    ctx.syncState.dirtyGen = 1;
+    ctx.failPut = true;
+    await button.click();
+    assert.equal(button.dataset.armed, "1");
+    await button.click();
+    assert.deepEqual(gets(requests), []);
+    assert.equal(ctx.statusMode, "error");
+    if (fromLink) {
+      assert.equal(banner.hidden, false);
+      assert.equal(ctx.elements.syncSwitchWarning.hidden, false);
+      assert.match(ctx.elements.syncSwitchWarning.textContent, /^まだ送れていない変更があります。/);
+    }
+    else assert.equal(ctx.elements.syncJoinInput.value, FOREIGN);
+    await ctx.clock.advance(5000);
+    await button.click();
+    assert.deepEqual(gets(requests), []); // 警告のあとも、1回の誤タップでは切り替えない
+    const switching = button.click();
+    if (fromLink) assert.equal(ctx.elements.syncSwitchKeepButton.disabled, true, "待っている間に取り消しを押せる");
+    await switching;
+    if (fromLink) assert.equal(ctx.elements.syncSwitchKeepButton.disabled, false);
+    assert.deepEqual(gets(requests), [FOREIGN]);
+    if (fromLink) assert.equal(banner.hidden, true);
+    else assert.equal(ctx.elements.syncJoinInput.value, "");
+  }
+});
+
+test("V2から旧キーへの取得中に編集が入ったら退役前に止め、claim と busy を解除する", async () => {
+  for (const saveSucceeds of [true, false]) {
+    const { ctx, states } = legacySwitchSandbox("");
+    ctx.failPut = true;
+    const credential = { roomId: ROOM };
+    let active = credential;
+    let claim = null;
+    let loads = 0;
+    let retirements = 0;
+    Object.assign(ctx, {
+      getActiveV2Credential: () => active,
+      hasV2NativeProvenance: () => true,
+      setSyncBusy: (busy) => { ctx.syncState.busy = busy; },
+      setV2Status() {},
+      acquireIdentityClaim: async () => {
+        assert.equal(claim, null);
+        claim = "claim";
+        return claim;
+      },
+      releaseIdentityClaim: (token) => {
+        assert.equal(token, claim);
+        claim = null;
+      },
+      loadForeignLegacyStateForNativeSwitch: async () => {
+        loads += 1;
+        if (loads === 1) ctx.syncState.persistEditGen += 1;
+        return { state: states.get(FOREIGN), stateRev: 3 };
+      },
+      retireNativeV2Credential: async () => {
+        retirements += 1;
+        active = null;
+        return true;
+      },
+      persistAppStateChecked: async () => saveSucceeds,
+      writeV2Credential: (previous) => { active = previous; },
+      idb: { set: async () => true },
+    });
+    assert.equal(await ctx.switchNativeV2ToForeignLegacy(FOREIGN, ROOM), false);
+    assert.equal(claim, null);
+    assert.equal(ctx.syncState.busy, false);
+    assert.equal(active, credential);
+    assert.equal(retirements, 0);
+    assert.equal(ctx.syncState.requestGen, 0);
+    assert.deepEqual(ctx.appState.words.map(({ term }) => term), ["keep"]);
+    assert.match(ctx.status, /^まだ送れていない変更があります。/);
+    assert.equal(ctx.statusMode, "error");
+    assert.equal(await ctx.switchNativeV2ToForeignLegacy(FOREIGN, ROOM), saveSucceeds);
+    assert.equal(claim, null);
+    assert.equal(ctx.syncState.busy, false);
+    assert.equal(retirements, 1);
+    assert.deepEqual(ctx.appState.words.map(({ term }) => term), [saveSucceeds ? "foreign" : "keep"]);
+    assert.equal(active, saveSucceeds ? null : credential);
   }
 });
 
