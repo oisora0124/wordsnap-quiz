@@ -19,8 +19,14 @@
       "database_id": "ea941fb4-1b51-49e6-acd9-12501a4fa653",
       "migrations_dir": "migrations"
     }
-  ]
+  ],
 
-  // ステージングと本番でDBを分けるときは env.staging / env.production を足し、
-  // それぞれ別の database_id を指す（DEPLOY-005）。
+  // プレビュー（<hash>.wordbank.pages.dev など）には DB をつながない。つなぐと、確認用のページを開いただけで
+  // 本番のデータへ書き込めてしまう。プレビューでは /api/* が「storage unavailable」を返す。
+  // 上の d1_databases は本番だけに効く。プレビューで同期まで試すときは、ここに別の database_id を書く（DEPLOY-005）。
+  "env": {
+    "preview": {
+      "d1_databases": []
+    }
+  }
 }

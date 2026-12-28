@@ -253,7 +253,12 @@ test("a corrupt stored row fails closed instead of looking like an empty room", 
   const recoverDb = new FakeD1([
     [LEGACY_SYNC_ID, { state: "{broken-json", rev: 7, updatedAt: 1234 }],
   ]);
-  const replacement = sampleState("manual-recovery");
+  const blocked = await requestApi(recoverDb, { method: "PUT", body: { state: sampleState("legacy-recovery") } });
+  assert.equal(blocked.response.status, 500);
+  assert.equal(blocked.data.code, "corrupt_state");
+  assert.equal(recoverDb.rows.get(LEGACY_SYNC_ID).state, "{broken-json");
+
+  const replacement = { ...sampleState("manual-recovery"), trashPurges: {} };
   const recovered = await requestApi(recoverDb, { method: "PUT", body: { state: replacement } });
   assert.equal(recovered.response.status, 200,
     "an explicit force write from a current client must remain available for recovery");
@@ -286,6 +291,100 @@ test("legacy v0 clients can update v0 rooms but cannot erase a stored v1 schema"
   assert.deepEqual(blocked.data.state, currentState);
 });
 
+test("clients without trashPurges cannot overwrite a room with that field", async () => {
+  for (const trashPurges of [{}, { "deck-1:removed": 1000 }]) {
+    const state = { ...sampleState("current"), trashPurges };
+    const row = { state: JSON.stringify(state), rev: 4, updatedAt: 1234 };
+    const db = new FakeD1([[LEGACY_SYNC_ID, { ...row }]]);
+    for (const baseRev of [4, undefined]) {
+      const { response, data } = await requestApi(db, {
+        method: "PUT",
+        body: { baseRev, state: sampleState("legacy-v1") },
+      });
+      assert.equal(response.status, 409);
+      assert.deepEqual(data, {
+        error: "アプリが古いため保存できません。ページを開き直して最新版に更新してください。",
+        code: "downgrade_conflict",
+        syncId: LEGACY_SYNC_ID,
+        state,
+        stateRev: 4,
+        updatedAt: 1234,
+      });
+      assert.deepEqual(db.rows.get(LEGACY_SYNC_ID), row);
+    }
+  }
+});
+
+test("clients without historyDaily cannot erase it from a room not yet saved by 1.0.160+", async () => {
+  const withDaily = (state) => ({ ...state, words: state.words.map((word) => ({ ...word, historyDaily: {} })) });
+  const state = withDaily(sampleState("saved-by-1.0.159"));
+  const row = { state: JSON.stringify(state), rev: 4, updatedAt: 1234 };
+  const db = new FakeD1([[LEGACY_SYNC_ID, { ...row }]]);
+  for (const baseRev of [4, undefined]) {
+    const { response, data } = await requestApi(db, {
+      method: "PUT",
+      body: { baseRev, state: sampleState("from-1.0.77") },
+    });
+    assert.equal(response.status, 409);
+    assert.equal(data.code, "downgrade_conflict");
+    assert.deepEqual(db.rows.get(LEGACY_SYNC_ID), row);
+  }
+  const same = await requestApi(db, { method: "PUT", body: { baseRev: 4, state: withDaily(sampleState("from-1.0.159")) } });
+  assert.equal(same.response.status, 200, "同じ項目を送る版は今までどおり保存できる");
+});
+
+test("legacy v1 PUTs still save to legacy rooms and current PUTs only read revision metadata", async () => {
+  for (const baseRev of [4, undefined]) {
+    const db = new FakeD1([[LEGACY_SYNC_ID, {
+      state: JSON.stringify(sampleState("legacy-before")), rev: 4, updatedAt: 1234,
+    }]]);
+    const legacyState = sampleState("legacy-after");
+    const legacy = await requestApi(db, { method: "PUT", body: { baseRev, state: legacyState } });
+    assert.equal(legacy.response.status, 200);
+    assert.equal(legacy.data.stateRev, 5);
+    assert.deepEqual((await requestApi(db)).data.state, legacyState);
+
+    db.calls.length = 0;
+    const state = { ...sampleState("current"), trashPurges: {} };
+    const current = await requestApi(db, { method: "PUT", body: { state, baseRev: baseRev === undefined ? undefined : 5 } });
+    assert.equal(current.response.status, 200);
+    assert.equal(current.data.stateRev, 6);
+    assert.equal(db.calls.some(({ sql }) => sql.startsWith("SELECT state, rev, updatedAt FROM states")), false);
+    assert.deepEqual((await requestApi(db)).data.state, state);
+  }
+});
+
+test("a legacy PUT cannot overwrite a current save made after the state check", async () => {
+  const state = { ...sampleState("current"), trashPurges: {} };
+  const row = { state: JSON.stringify(state), rev: 5, updatedAt: 1235 };
+  for (const baseRev of [undefined, 5]) {
+    const db = new FakeD1([[LEGACY_SYNC_ID, {
+      state: JSON.stringify(sampleState("legacy-before")), rev: 4, updatedAt: 1234,
+    }]]);
+    const prepare = db.prepare.bind(db);
+    db.prepare = (sql) => {
+      const statement = prepare(sql);
+      if (!sql.startsWith("SELECT state, rev, updatedAt FROM states")) return statement;
+      const first = statement.first.bind(statement);
+      statement.first = async () => {
+        const snapshot = await first();
+        if (snapshot.rev === 4) db.rows.set(LEGACY_SYNC_ID, { ...row });
+        return snapshot;
+      };
+      return statement;
+    };
+
+    const { response, data } = await requestApi(db, {
+      method: "PUT",
+      body: { baseRev, state: sampleState("legacy-update") },
+    });
+    assert.equal(response.status, 409);
+    assert.equal(data.stateRev, 5);
+    assert.deepEqual(data.state, state);
+    assert.deepEqual(db.rows.get(LEGACY_SYNC_ID), row);
+  }
+});
+
 test("plaintext and gzip PUTs keep the revision, force-write, and conflict contracts", async () => {
   const db = new FakeD1();
   const firstState = sampleState("plain-put");
@@ -314,7 +413,7 @@ test("plaintext and gzip PUTs keep the revision, force-write, and conflict contr
   assert.equal(stale.data.stateRev, 2);
   assert.deepEqual(stale.data.state, secondState);
 
-  const forcedState = sampleState("force");
+  const forcedState = { ...sampleState("force"), trashPurges: {} };
   const forced = await requestApi(db, { method: "PUT", body: { state: forcedState } });
   assert.equal(forced.response.status, 200);
   assert.equal(forced.data.stateRev, 3);
@@ -572,7 +671,7 @@ test("history INSERT failure is logged only for the force-overwrite path", async
     ], { historyInsertError: true });
     const forced = await requestApi(forceDb, {
       method: "PUT",
-      body: { state: sampleState("force-after") },
+      body: { state: { ...sampleState("force-after"), trashPurges: {} } },
     });
     assert.equal(forced.response.status, 200);
     assert.equal(logged.length, 1);
@@ -623,9 +722,9 @@ test("prune keeps the top five revisions plus one latest revision for each recen
 
 test("restoring an archived state through force PUT creates a new revision", async () => {
   const db = new FakeD1();
-  const original = sampleState("restore-original");
+  const original = { ...sampleState("restore-original"), trashPurges: {} };
   await requestApi(db, { method: "PUT", body: { state: original } });
-  await requestApi(db, { method: "PUT", body: { baseRev: 1, state: sampleState("restore-newer") } });
+  await requestApi(db, { method: "PUT", body: { baseRev: 1, state: { ...sampleState("restore-newer"), trashPurges: {} } } });
 
   const archived = await requestApi(db, { query: { revision: 1 } });
   const restored = await requestApi(db, { method: "PUT", body: { state: archived.data.state } });
