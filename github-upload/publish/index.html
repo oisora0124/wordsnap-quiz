@@ -6695,7 +6695,7 @@ accurate 正確な"
                 </div>
                 <ul id="quizSetupDetails" class="settings-desc quiz-setup-details" hidden>
                   <li><strong>この設定で出題：</strong>上の単語帳・範囲を、習得済みも含めて1周します。例文問題は初期値では出さず、「一部」か「全部」を選んだ場合だけ含めます。</li>
-                  <li><strong>クイズを始める（おまかせ）：</strong>覚えていない単語を自動で選び、エンドレスに出題します。</li>
+                  <li><strong>クイズを始める（おまかせ）：</strong>覚えていない単語を自動で選び、エンドレスに出題します。復習の合間には新しい単語も混ざります。</li>
                   <li><strong>苦手だけ／今日の復習：</strong>直近5回の解答で正答率が80%未満の単語、または復習日が来た単語だけを1周します。</li>
                   <li><strong>やさしい順：</strong>未着手の単語をCEFRのA1→C2順で1周します。未判定の単語は最後です。</li>
                   <li><strong>出題の向き：</strong>4択クイズ全体（おまかせ・この設定で出題・今日の復習・苦手だけ など）に適用されます。日→英は日本語の意味を見て英単語を選ぶ形式です。ミックスは、おまかせでは1問ごと、それ以外はセッション開始時に向きが決まります。例文問題とフラッシュカードは形式が違うため対象外です。また、フラッシュカードで覚えた語を確かめる回だけは、設定に関わらず英→日で出ます。</li>
@@ -7487,7 +7487,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.167</span>
+        <span class="app-footer-version">バージョン 1.0.168</span>
         <span class="app-footer-note">
           ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
         </span>
@@ -7673,7 +7673,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.167";
+  const APP_REV = "1.0.168";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -34245,7 +34245,23 @@ function buildQuiz() {
 function availableQuizWords(scoped = quizSelectedDeckWords()) {
   // 日次SRSはmasteredも含むため、従来のstatusベース候補より先に扱う。
   const dueSrs = eligibleSrsWords(scoped);
-  if (dueSrs.length > 0) return dueSrs;
+  if (dueSrs.length > 0) {
+    // 少しずつ新しい語に触れられるようにし、復習が30語を超えるときは混ぜる頻度を下げる。
+    const MIX_DUE_LIMIT = 30;
+    const MIX_EVERY = 5;
+    const MIX_EVERY_MANY_DUE = 10;
+    const every = dueSrs.length <= MIX_DUE_LIMIT ? MIX_EVERY : MIX_EVERY_MANY_DUE;
+    if ((appState.quizCounter + 1) % every === 0) {
+      const dueSrsSet = new Set(dueSrs);
+      const retries = eligibleReviewWords(scoped).filter((word) => !dueSrsSet.has(word));
+      // 待ちの長い語から出す。登録順だと、間違え続けた古い1語が枠を独占する。
+      const longestWait = retries.reduce((min, word) => Math.min(min, word.learning.reviewAt), Infinity);
+      if (retries.length > 0) return retries.filter((word) => word.learning.reviewAt === longestWait);
+      const freshWords = scoped.filter((word) => word.learning.status === "new");
+      if (freshWords.length > 0) return freshWords;
+    }
+    return dueSrs;
+  }
   // 誤答した単語は「◯問後に復習」(reviewAt) と「5分経過」(blockedUntil) の早い方で出題対象に戻る。
   // 5分ルールはcounterが進まないまま放置された時の保険であり、通常は◯問後の条件が先に成立する。
   // blockedUntil は誤答時にのみセットされる。未設定(0)を「0 <= now で常に復習可」と
