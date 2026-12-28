@@ -1027,6 +1027,7 @@ let syncPutCalls = 0;
 let nextTimerId = 1;
 const queuedTimers = new Map();
 const syncQueueSandbox = {
+  document: { visibilityState: "visible" },
   window: {
     setTimeout(callback) {
       const id = nextTimerId++;

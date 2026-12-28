@@ -290,6 +290,52 @@ test("(d) PUT 中の編集は送信開始から 10 秒後に再送し、pull・4
   assert.equal(ctx.clock.pending.size, 0);
 });
 
+for (const [label, hide, fail] of [["", true, false], ["（送信が失敗しても）", true, true], ["（表に出ている間は 10 秒待つ）", false, false]]) {
+  test(`PUT 中に編集して背面に回ったら、応答の直後に残りを 1 回送る${label}`, async () => {
+    const ctx = sandbox();
+    ctx.holdPut = true;
+    ctx.pushWordsnapState();
+    await ctx.clock.advance(1000);
+    ctx.appState.words.push({ term: "answered-during-put" });
+    ctx.scheduleSyncPush();
+    if (hide) ctx.document.visibilityState = "hidden";
+    ctx.flushPendingSyncPush(); // visibilitychange から。送信中なので、ここでは送れない
+    assert.equal(ctx.puts.length, 1);
+    if (fail) ctx.putErrors.push(service503());
+    ctx.holdPut = false;
+    ctx.releasePut();
+    await ctx.clock.advance(0);
+    assert.equal(ctx.puts.length, hide ? 2 : 1);
+    await ctx.clock.advance(20000);
+    assert.equal(ctx.puts.length, 2, "二重に送らない");
+    assert.deepEqual(ctx.puts[1].body.words, ctx.appState.words);
+    assert.equal(ctx.syncState.syncedGen, ctx.syncState.dirtyGen);
+  });
+}
+
+test("409 の再送中に編集して背面に回っても、残りの PUT を並行して走らせない", async () => {
+  const ctx = sandbox();
+  const release = async () => { const go = ctx.releasePut; ctx.releasePut = null; go(); await ctx.clock.advance(0); };
+  ctx.holdPut = true;
+  ctx.server.rev += 1; // 他端末が先に送った
+  ctx.pushWordsnapState();
+  await ctx.clock.advance(0);
+  await release(); // 409 → 合流して再送
+  assert.equal(ctx.puts.length, 2);
+  ctx.scheduleSyncPush();
+  ctx.document.visibilityState = "hidden";
+  ctx.flushPendingSyncPush();
+  await release(); // 再送の成功 → 残りをすぐ送る
+  assert.equal(ctx.puts.length, 3);
+  assert.equal(ctx.syncState.pushing, true, "残りの PUT の間は送信中のまま");
+  ctx.scheduleSyncPush();
+  ctx.flushPendingSyncPush();
+  await ctx.clock.advance(0);
+  assert.equal(ctx.puts.length, 3, "応答前に次を送らない");
+  await release();
+  assert.equal(ctx.puts.length, 4);
+});
+
 test("前回の送信から間隔が空いた後の変更は 400ms で送る", async () => {
   const ctx = sandbox();
   await ctx.pushWordsnapState();
