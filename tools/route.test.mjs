@@ -7,6 +7,8 @@ import test from "node:test";
 import { decideMode, normalizeOutcome, routeModels, summarizeStats } from "./route.mjs";
 
 const ASTRA = "gpt-6.3-astra";
+const OPUS = "claude-opus";
+const SONNET = "claude-sonnet";
 const SOL = "gpt-6.2-sol";
 const LUNA = "gpt-6-luna";
 const LUNA_BACKUP = "gpt-5.6-luna";
@@ -25,14 +27,14 @@ function routeFixture(t, records) {
 
 test("A・B・C・D・E を既定のモデルに割り当てる", () => {
   const expected = {
-    A: { orchestrator: [ASTRA], worker: [], reviewer: [SOL] },
-    B: { orchestrator: [], worker: [SOL], reviewer: [] },
-    C: { orchestrator: [ASTRA], worker: [SOL, LUNA], reviewer: [ASTRA] },
+    A: { orchestrator: [OPUS], worker: [], reviewer: [ASTRA] },
+    B: { orchestrator: [], worker: [SONNET, SOL], reviewer: [] },
+    C: { orchestrator: [ASTRA, OPUS], worker: [SONNET, LUNA], reviewer: [ASTRA, OPUS] },
     D: {
       orchestrator: [],
-      worker: [SOL],
-      reviewer: [ASTRA],
-      escalation: { after_failures: 2, worker: [ASTRA], reviewer: [SOL] },
+      worker: [SONNET, SOL],
+      reviewer: [ASTRA, OPUS],
+      escalation: { after_failures: 2, worker: [OPUS], reviewer: [ASTRA] },
     },
     E: { orchestrator: [], worker: [], reviewer: [] },
   };
@@ -42,29 +44,33 @@ test("A・B・C・D・E を既定のモデルに割り当てる", () => {
   assert.deepEqual(routeModels("B", { bulk: true }).worker, [LUNA, LUNA_BACKUP]);
   const backupTask = { avoid_models: [LUNA] };
   assert.deepEqual(routeModels("B", { ...backupTask, bulk: true }).worker, [LUNA_BACKUP]);
-  assert.deepEqual(routeModels("C", backupTask).worker, [SOL, LUNA_BACKUP]);
+  assert.deepEqual(routeModels("C", backupTask).worker, [SONNET, LUNA_BACKUP]);
 });
 
 test("代替モデルを含めて、作成者とレビュアーを別モデルにする", () => {
-  const modelIds = [ASTRA, SOL, LUNA, LUNA_BACKUP];
+  const modelIds = [OPUS, ASTRA, SONNET, SOL, LUNA, LUNA_BACKUP];
   for (let mask = 0; mask < 2 ** modelIds.length; mask += 1) {
     const avoid_models = modelIds.filter((_, index) => mask & (1 << index));
     for (const mode of ["A", "B", "C", "D", "E"]) {
-      const { orchestrator, worker, reviewer } = routeModels(mode, { avoid_models });
+      const { orchestrator, worker, reviewer, escalation } = routeModels(mode, { avoid_models });
       const authors = mode === "A" ? orchestrator : worker;
       const assignments = [...authors, ...reviewer];
       assert.equal(new Set(assignments).size, assignments.length, mode);
       assert.ok(assignments.every((model) => !avoid_models.includes(model)), mode);
+      if (!escalation) continue;
+      const escalated = [...escalation.worker, ...escalation.reviewer];
+      assert.equal(new Set(escalated).size, escalated.length, "escalation");
+      assert.ok(escalated.every((model) => !avoid_models.includes(model)), "escalation");
     }
   }
 });
 
-test("Astra を避けると A の役割重複による Luna への代替を警告する", () => {
-  const { orchestrator, reviewer, notes } = routeModels("A", { avoid_models: ["astra"] });
-  assert.deepEqual(orchestrator, [SOL]);
-  assert.deepEqual(reviewer, [LUNA]);
-  assert.ok(notes.some((note) => /orchestrator.*avoid_models.*gpt-6\.2-sol/.test(note)));
-  assert.ok(notes.some((note) => /reviewer.*重複.*Luna.*gpt-6-luna/.test(note)));
+test("Opus を避けると A は Astra が処理し、役割重複で Sonnet がレビューすると警告する", () => {
+  const { orchestrator, reviewer, notes } = routeModels("A", { avoid_models: ["opus"] });
+  assert.deepEqual(orchestrator, [ASTRA]);
+  assert.deepEqual(reviewer, [SONNET]);
+  assert.ok(notes.some((note) => /orchestrator.*avoid_models.*gpt-6\.3-astra/.test(note)));
+  assert.ok(notes.some((note) => /reviewer.*重複.*claude-sonnet/.test(note)));
 });
 
 test("risk を省略した機械検証可能な移行は D に振り分ける", () => {
@@ -182,24 +188,21 @@ test("stats は task_type で絞った decision 件数を表示する", () => {
   assert.deepEqual(summarizeStats(log, " FIX "), { rows: [], decisionCount: 1 });
 });
 
-test("B は risk が low か量産なら Luna、medium と省略（high 扱い）は Sol に振り分ける", () => {
+test("B は risk が low か量産なら Luna、medium と省略（high 扱い）は Sonnet に振り分ける", () => {
   assert.deepEqual(routeModels("B", { risk: "low" }).worker, [LUNA, LUNA_BACKUP]);
   assert.deepEqual(routeModels("B", { risk: " LOW " }).worker, [LUNA, LUNA_BACKUP]);
-  assert.deepEqual(routeModels("B", { risk: "medium" }).worker, [SOL]);
+  assert.deepEqual(routeModels("B", { risk: "medium" }).worker, [SONNET, SOL]);
   assert.deepEqual(routeModels("B", { risk: "medium", bulk: true }).worker, [LUNA, LUNA_BACKUP]);
-  assert.deepEqual(routeModels("B", {}).worker, [SOL]);
+  assert.deepEqual(routeModels("B", {}).worker, [SONNET, SOL]);
 });
 
-test("D の昇格先は作成者と重ならず、Astra を避けたら昇格先を出さない", () => {
-  const noAstra = routeModels("D", { avoid_models: ["astra"] });
-  assert.equal(noAstra.escalation, undefined);
-  assert.ok(!noAstra.worker.includes(ASTRA) && !noAstra.reviewer.includes(ASTRA));
-  // Sol を避けると Astra が作成者になるので、同じ Astra への昇格は出さない
-  const noSol = routeModels("D", { avoid_models: [SOL] });
-  assert.deepEqual(noSol.worker, [ASTRA]);
-  assert.equal(noSol.escalation, undefined);
-  const { escalation } = routeModels("D", {});
-  assert.ok(!escalation.reviewer.some((m) => escalation.worker.includes(m)));
+test("Codex か Claude の片方が使えなくても、D の作成と審査が埋まる", () => {
+  const noCodex = routeModels("D", { avoid_models: ["gpt"] });
+  assert.deepEqual([noCodex.worker, noCodex.reviewer], [[SONNET], [OPUS]]);
+  assert.deepEqual(noCodex.escalation, { after_failures: 2, worker: [OPUS], reviewer: [SONNET] });
+  const noClaude = routeModels("D", { avoid_models: ["claude"] });
+  assert.deepEqual([noClaude.worker, noClaude.reviewer], [[SOL], [ASTRA]]);
+  assert.equal(noClaude.escalation, undefined);
 });
 
 test("limit_pct は省略・null を null とし、0 以上の有限な数値だけを受け付ける", () => {

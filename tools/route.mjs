@@ -2,8 +2,8 @@
 // WordBank 開発オーケストレーションのルーター兼実績ログ。
 //
 // WordBank の開発・監査・バッチ処理をモード A〜E に振り分け、実績を追記する。
-// 実装・案出しは Sol、審査と前例のない設計は Astra、低リスクの委任と量産は Luna を優先する。
-// Astra は同じトークン数で 5 時間枠を Sol の約 4〜5 倍消費する（2026-12-21 実測）ため、量の多い作成は Sol に寄せる。
+// 作成は Claude（Sonnet、前例のない設計は Opus）、審査は Codex の Astra、低リスクの委任と量産は Luna を優先する。
+// 量の多い作成を契約枠の大きい Claude 側に置き、枠の小さい Codex は短い審査に使う（根拠は ORCHESTRATION_POLICY.md）。
 //
 // 使い方:
 //   node tools/route.mjs decide '<task json>'     経路を決めてログへ decision を追記、task_id を出力
@@ -32,16 +32,16 @@ import { fileURLToPath } from "node:url";
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const LOG_PATH = resolve(dirname(SCRIPT_PATH), "../docs/orchestration/routing-log.jsonl");
 
-// A の直接処理・C/D の審査は Astra。D の作成・A のレビュー・C の第1案は Sol。
-// Luna の担当は B（低リスク・量産）と C の第2案。配列内は優先順。
+// 配列内は優先順。claude-opus / claude-sonnet は版を固定しない名前で、呼び出すときは別名 opus / sonnet を使う。
 const ROLES = {
-  important: ["gpt-6.3-astra"],
-  standard: ["gpt-6.2-sol"],
+  design: ["claude-opus"],
+  audit: ["gpt-6.3-astra", "claude-opus"],
+  standard: ["claude-sonnet", "gpt-6.2-sol"],
   light: ["gpt-6-luna", "gpt-5.6-luna"],
 };
 
 // 推奨トークン幅（上限ではなく運用レンジ）。憲法どおり長文常用を避ける。
-// D で Sol の作成がこの回数失敗したら、作成者を Astra に上げる（レビュアーは Sol に替える）。
+// D で作成がこの回数失敗したら、作成者を Opus に上げる（作成者とは別のモデルが審査する）。
 const ESCALATE_AFTER_FAILURES = 2;
 
 const TOKEN_BUDGET = {
@@ -113,30 +113,28 @@ export function routeModels(mode, t) {
   let result;
   switch (mode) {
     case "A": {
-      const orchestrator = pickOr(ROLES.important, "orchestrator");
-      result = { orchestrator, worker: [], reviewer: pickOr(ROLES.standard, "reviewer", orchestrator) };
+      const orchestrator = pickOr(ROLES.design, "orchestrator");
+      result = { orchestrator, worker: [], reviewer: pickOr(ROLES.audit, "reviewer", orchestrator) };
       break;
     }
     case "C": {
       // 比較審査を取りまとめるモデルと、2 本の案を出すモデルを分ける。
-      const reviewer = pickOr(ROLES.important, "reviewer");
-      const main = pickOr(ROLES.standard, "worker（第1案）", reviewer);
+      const reviewer = pickOr(ROLES.audit, "reviewer");
+      const main = pickOr(ROLES.standard, "worker（第1案）", reviewer).slice(0, 1);
       const second = pickOr(ROLES.light, "worker（第2案）", [...reviewer, ...main]).slice(0, 1);
       result = { orchestrator: [...reviewer], worker: [...main, ...second], reviewer };
       break;
     }
     case "D": {
-      // 量の多い作成は枠の消費が軽い Sol、短い審査は Astra。失敗が続いたときだけ Astra が作る。
       const worker = pickOr(ROLES.standard, "worker");
-      const reviewer = pickOr(ROLES.important, "reviewer", worker);
-      const escWorker = withoutAvoided(ROLES.important, avoid).filter((m) => !worker.includes(m));
+      const reviewer = pickOr(ROLES.audit, "reviewer", worker);
+      const escWorker = withoutAvoided(ROLES.design, avoid).filter((m) => !worker.includes(m));
+      const escReviewer = withoutAvoided([...ROLES.audit, ...ROLES.standard], avoid)
+        .filter((m) => !escWorker.includes(m))
+        .slice(0, 1);
       result = { orchestrator: [], worker, reviewer };
-      if (escWorker.length) {
-        result.escalation = {
-          after_failures: ESCALATE_AFTER_FAILURES,
-          worker: escWorker,
-          reviewer: withoutAvoided(ROLES.standard, avoid).filter((m) => !escWorker.includes(m)),
-        };
+      if (escWorker.length && escReviewer.length) {
+        result.escalation = { after_failures: ESCALATE_AFTER_FAILURES, worker: escWorker, reviewer: escReviewer };
       }
       break;
     }
@@ -145,7 +143,7 @@ export function routeModels(mode, t) {
       break;
     case "B":
     default:
-      // 低リスクと量産は Luna（B での一発合格 9/11、枠の消費はほぼ 0）。中リスクは Sol。
+      // 低リスクと量産は Luna（枠の消費はほぼ 0）。B は AI の審査が付かないので、中リスクは Sonnet にする。
       const light = t.bulk === true || norm(t.risk, DEFAULT_RISK) === "low";
       result = { orchestrator: [], worker: pickOr(light ? ROLES.light : ROLES.standard, "worker"), reviewer: [] };
       break;
