@@ -1235,6 +1235,7 @@ function crossTabSandbox() {
     scheduleSyncRetry: () => calls.push("retry"),
     connectWordsnapSync: async () => {},
     normalizeV2Credential: (c) => c,
+    elements: {},
   };
   const storageStart = html.indexOf('window.addEventListener("storage", (event) => {');
   const storageEnd = html.indexOf("\n});", storageStart);
@@ -1406,6 +1407,7 @@ function transportSandbox() {
     stopSyncPolling: () => {},
     setSyncStatus: (m) => { ctx.lastStatus = m; },
     normalizeV2Credential: (c) => c,
+    elements: {},
     buildSyncPayloadState: () => ({ words: [{ term: "old-tab" }], decks: [] }),
     syncShouldCompress: () => true,
     gzipJsonToBase64: async () => { if (ctx.duringGzip) await ctx.duringGzip(); return "H4sI"; },
