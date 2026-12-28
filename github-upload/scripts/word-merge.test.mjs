@@ -176,6 +176,75 @@ test("誤答から5分後に正解した語は、古いタイマーが同期で�
   assert.deepEqual(candidates(), ["A"], "旧データは5分経過で再出題する");
 });
 
+test("おまかせは期限30語なら5問ごと、31語なら10問ごとに新しい語を混ぜる", () => {
+  const now = Date.now();
+  const { appState, availableQuizWords } = makeLearningRuntime({ now: () => now });
+  const fresh = word({ id: "fresh", learning: learning({ status: "new", nextReviewAt: 0 }) });
+
+  for (const [dueCount, mixAt] of [[30, 5], [31, 10]]) {
+    const due = Array.from({ length: dueCount }, (_, index) => word({
+      id: `due-${index}`,
+      learning: learning({ status: "mastered", nextReviewAt: now - dueCount + index }),
+    }));
+    appState.words = [...due, fresh];
+    for (let question = 1; question <= mixAt; question += 1) {
+      appState.quizCounter = question - 1;
+      const expected = question === mixAt ? [fresh] : due;
+      assert.deepEqual(Array.from(availableQuizWords()), expected, `期限${dueCount}語、${question}問目`);
+    }
+  }
+});
+
+test("おまかせの混ぜる枠は期限外の出し直し、新しい語、期限の来た復習の順", () => {
+  const now = Date.now();
+  const { appState, availableQuizWords } = makeLearningRuntime({ now: () => now });
+  const due = word({ id: "due", learning: learning({ reviewAt: 4, nextReviewAt: now - 1 }) });
+  const retry = word({ id: "retry", learning: learning({ reviewAt: 4, nextReviewAt: now + 1 }) });
+  const fresh = word({ id: "fresh", learning: learning({ status: "new", nextReviewAt: 0 }) });
+  appState.quizCounter = 4;
+
+  appState.words = [due, retry, fresh];
+  assert.deepEqual(Array.from(availableQuizWords()), [retry]);
+  appState.words = [due, fresh];
+  assert.deepEqual(Array.from(availableQuizWords()), [fresh], "期限の来た語は出し直しの候補から外す");
+  appState.words = [due];
+  assert.deepEqual(Array.from(availableQuizWords()), [due]);
+});
+
+test("おまかせの出し直し枠は、間違え続けた1語に独占されない", () => {
+  const now = Date.now();
+  const { appState, availableQuizWords, applyLearningResult } = makeLearningRuntime({ now: () => now });
+  const due = word({ id: "due", learning: learning({ status: "mastered", nextReviewAt: now - 1 }) });
+  const a = word({ id: "A", learning: learning({ reviewAt: 3, nextReviewAt: now + 1 }) });
+  const b = word({ id: "B", learning: learning({ reviewAt: 4, nextReviewAt: now + 1 }) });
+  appState.words = [a, b, due];
+  const picked = [];
+  for (const counter of [4, 9, 14]) {
+    appState.quizCounter = counter;
+    const [next] = availableQuizWords();
+    picked.push(next.id);
+    appState.quizCounter += 1;
+    applyLearningResult(next, false, false, now);
+  }
+  assert.deepEqual(picked, ["A", "B", "A"]);
+});
+
+test("おまかせは期限の来た復習が0語なら従来の優先順で出題する", () => {
+  const now = Date.now();
+  const { appState, availableQuizWords } = makeLearningRuntime({ now: () => now });
+  const retry = word({ id: "retry", learning: learning({ reviewAt: 4, nextReviewAt: 0 }) });
+  const fresh = word({ id: "fresh", learning: learning({ status: "new", nextReviewAt: 0 }) });
+  const unstarted = word({ id: "unstarted", learning: learning({ status: "mastered", nextReviewAt: 0 }) });
+  const waiting = word({ id: "waiting", learning: learning({ reviewAt: 5, nextReviewAt: now + 1 }) });
+  appState.quizCounter = 4;
+  appState.words = [retry, fresh, unstarted, waiting];
+
+  for (const expected of [retry, fresh, unstarted, waiting]) {
+    assert.deepEqual(Array.from(availableQuizWords()), [expected]);
+    appState.words.shift();
+  }
+});
+
 function learning(overrides = {}) {
   return {
     status: "review",
