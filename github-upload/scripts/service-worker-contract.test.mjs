@@ -619,22 +619,45 @@ function extractPurgeFunction() {
   throw new Error("unbalanced braces");
 }
 
-function buildPurgeSandbox({ shownVersion, existing, contents = {} }) {
+function buildPurgeSandbox({ shownVersion, existing, contents = {}, shells = {}, quotaCache }) {
   const deleted = [];
   const moved = [];
+  const putAttempts = [];
+  const stored = new Map(existing.map((name) => {
+    const entries = new Map((contents[name] || []).map((url) => [url, ""]));
+    if (name in shells) entries.set(SCOPE, shells[name]);
+    return [name, entries];
+  }));
+  const match = (name, request) => {
+    const body = stored.get(name)?.get(keyOf(request));
+    return body === undefined ? undefined : new Response(body);
+  };
   const sandbox = {
     URL,
     caches: {
-      keys: async () => existing.slice(),
+      keys: async () => [...stored.keys()],
       delete: async (key) => {
         deleted.push(key);
-        return true;
+        return stored.delete(key);
       },
-      open: async (name) => ({
-        keys: async () => (contents[name] || []).map((url) => ({ url })),
-        match: async (request) => ({ url: request.url }),
-        put: async (request) => moved.push([name, request.url]),
-      }),
+      match: async (request, { cacheName }) => match(cacheName, request),
+      open: async (name) => {
+        if (!stored.has(name)) stored.set(name, new Map());
+        const entries = stored.get(name);
+        return {
+          keys: async () => [...entries.keys()].map((url) => ({ url })),
+          match: async (request) => match(name, request),
+          put: async (request, response) => {
+            const url = keyOf(request);
+            const body = await response.text();
+            const full = stored.has(quotaCache);
+            putAttempts.push([name, url, full]);
+            if (full) throw new DOMException("quota", "QuotaExceededError");
+            entries.set(url, body);
+            moved.push([name, url]);
+          },
+        };
+      },
     },
     document: {
       querySelector: () => (shownVersion === null ? null : { textContent: shownVersion }),
@@ -643,7 +666,7 @@ function buildPurgeSandbox({ shownVersion, existing, contents = {} }) {
   new Script(`${extractPurgeFunction()}\nglobalThis.__p = purgeStaleAppCaches;`, {
     filename: "sw-purge-check.js",
   }).runInNewContext(sandbox);
-  return { run: sandbox.__p, deleted, moved };
+  return { run: sandbox.__p, deleted, moved, stored, putAttempts };
 }
 
 test("自己修復: 古いアプリキャッシュのOCR資産は専用キャッシュへ移してから消す", async () => {
@@ -678,6 +701,38 @@ test("自己修復: いまの版と違うアプリキャッシュだけを消す
     ["wordsnap-v7", "wordsnap-v7-1.0.77"],
     "古い版だけを消し、いまの版と無関係のキャッシュは触らない",
   );
+});
+
+const oldAppCache = "wordsnap-v7-1.0.77";
+const currentShell = `<script>const APP_REV = "${APP_REV}";</script>`;
+const precachedShell = `${currentShell}<p>既存の本体</p>`;
+for (const [label, oldShell, present, quota, expected, attempts] of [
+  ["いまの版の本体を移す", currentShell, undefined, false, currentShell, [false]],
+  ["古い版の本体は移さず消す", '<script>const APP_REV = "1.0.77";</script>', undefined, false, undefined, []],
+  ["容量不足なら古いキャッシュを消してから本体を入れる", currentShell, undefined, true, currentShell, [true, false]],
+  ["いまの版のキャッシュにある本体は上書きしない", currentShell, precachedShell, false, precachedShell, []],
+]) {
+  test(`自己修復: ${label}`, async () => {
+    const { run, deleted, stored, putAttempts } = buildPurgeSandbox({
+      shownVersion: `バージョン ${APP_REV}`,
+      existing: present ? [oldAppCache, CACHE_NAME] : [oldAppCache],
+      shells: { [oldAppCache]: oldShell, ...(present && { [CACHE_NAME]: present }) },
+      quotaCache: quota ? oldAppCache : undefined,
+    });
+    await run();
+    assert.deepEqual(deleted, [oldAppCache]);
+    assert.equal(stored.has(oldAppCache), false);
+    assert.equal(stored.get(CACHE_NAME)?.get(SCOPE), expected);
+    if (expected === undefined) assert.equal(stored.has(CACHE_NAME), false);
+    assert.deepEqual(putAttempts, attempts.map((full) => [CACHE_NAME, SCOPE, full]));
+  });
+}
+
+test("自己修復: 古いアプリキャッシュが無ければ新しいキャッシュは作らない", async () => {
+  const { run, deleted, stored } = buildPurgeSandbox({ shownVersion: `バージョン ${APP_REV}`, existing: ["other-cache"] });
+  await run();
+  assert.deepEqual(deleted, []);
+  assert.deepEqual([...stored.keys()], ["other-cache"]);
 });
 
 test("自己修復: 版が読めないときは何も消さない（現行キャッシュを誤って消さない）", async () => {

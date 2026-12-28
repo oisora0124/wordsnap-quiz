@@ -594,6 +594,7 @@ function legacySwitchSandbox(id = LEGACY) {
   ctx.window.history = { replaceState: (_, __, url) => { ctx.window.location = url; } };
   Object.assign(ctx, {
     URL, LEARNING_SCHEMA_VERSION: 1,
+    recoverPersistedSettled: true, recoveryGeneration: 0,
     localStorage: {
       getItem: (k) => store.get(k) ?? null,
       setItem: (k, v) => store.set(k, v),
@@ -872,6 +873,44 @@ test("今の同期先が無いときは未送信の印があっても止まら�
   assert.equal(ctx.syncState.id, FOREIGN);
 });
 
+test("起動時の復元が終わるまでは何度操作しても切り替えず、終われば端末だけの内容も控えに入る", async () => {
+  for (const id of [LEGACY, ""]) {
+    const { ctx, requests } = legacySwitchSandbox(id);
+    let finishRead;
+    const oldRead = new Promise((resolve) => { finishRead = resolve; });
+    Object.assign(ctx, {
+      recoverPersistedSettled: false, syncInitStarted: true,
+      // 許可の確認に答えないままでも、復元は進む。
+      navigator: { storage: { persist: () => new Promise(() => {}) } }, CLIENT_KEY: "client", clientIdWasNew: false,
+      settleV2RecoveryFromIdb: async () => false,
+      idb: { get: async (key) => key === ctx.STORAGE_KEY ? oldRead : null, set: async () => true },
+    });
+    vm.runInContext(extractFunction("recoverPersisted"), ctx);
+    ctx.elements.syncSwitchWarning = { hidden: true };
+    const recovering = ctx.recoverPersisted();
+    await ctx.clock.advance(4000);
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      assert.equal(await ctx.adoptForeignSyncId(FOREIGN), "pending");
+      assert.equal(ctx.syncState.id, id);
+      assert.deepEqual(gets(requests), []);
+      assert.equal(ctx.elements.syncSwitchWarning.hidden, false);
+      assert.match(ctx.status, /^この端末に保存した内容をまだ読み込んでいます。/);
+      assert.equal(ctx.elements.syncSwitchWarning.textContent, ctx.status);
+    }
+
+    finishRead(JSON.stringify({ ...copy(ctx.appState), words: [{ term: "old device only" }] }));
+    await recovering;
+    ctx.recoverPersistedSettled = true;
+    // 復元で未送信の変更が増えたので、送れないときの確認は改めて出てよい。
+    if (await ctx.adoptForeignSyncId(FOREIGN) === "pending") await ctx.adoptForeignSyncId(FOREIGN);
+    assert.deepEqual(gets(requests).at(-1), FOREIGN);
+    assert.deepEqual(ctx.appState.words, [{ term: "foreign" }]);
+    const offer = vm.runInContext("pendingSyncMergeOffer", ctx);
+    assert.ok(offer.snapshot.words.some(({ term }) => term === "old device only"));
+  }
+});
+
 test("切り替え先を取得できず元のキーへ戻ったら、未送信の世代を保つ", async () => {
   const { ctx, requests } = legacySwitchSandbox();
   ctx.failPut = true;
@@ -933,15 +972,17 @@ test("共有リンクのバナーと貼り付け欄は警告で残り、もう�
   }
 });
 
-test("V2から旧キーへの取得中に編集が入ったら退役前に止め、claim と busy を解除する", async () => {
-  for (const saveSucceeds of [true, false]) {
+test("V2から旧キーへの取得中は退役前に止め、再操作で退役を待つ間の変更も残す", async () => {
+  for (const outcome of ["merge", "rollback", "fallback"]) {
     const { ctx, states } = legacySwitchSandbox("");
+    const saveSucceeds = outcome !== "rollback";
     ctx.failPut = true;
     const credential = { roomId: ROOM };
     let active = credential;
     let claim = null;
     let loads = 0;
     let retirements = 0;
+    let finishRetire;
     Object.assign(ctx, {
       getActiveV2Credential: () => active,
       hasV2NativeProvenance: () => true,
@@ -963,8 +1004,13 @@ test("V2から旧キーへの取得中に編集が入ったら退役前に止め
       },
       retireNativeV2Credential: async () => {
         retirements += 1;
+        await new Promise((resolve) => { finishRetire = resolve; });
         active = null;
         return true;
+      },
+      snapshotState: () => {
+        if (outcome === "fallback" && retirements) throw new Error("snapshot failed");
+        return copy(ctx.appState);
       },
       persistAppStateChecked: async () => saveSucceeds,
       writeV2Credential: (previous) => { active = previous; },
@@ -979,14 +1025,61 @@ test("V2から旧キーへの取得中に編集が入ったら退役前に止め
     assert.deepEqual(ctx.appState.words.map(({ term }) => term), ["keep"]);
     assert.match(ctx.status, /^まだ送れていない変更があります。/);
     assert.equal(ctx.statusMode, "error");
-    assert.equal(await ctx.switchNativeV2ToForeignLegacy(FOREIGN, ROOM), saveSucceeds);
+    const switching = ctx.switchNativeV2ToForeignLegacy(FOREIGN, ROOM);
+    await settle();
+    ctx.appState.words.push({ term: "answered while retiring" });
+    const genWhileRetiring = ctx.syncState.requestGen;
+    finishRetire();
+    assert.equal(await switching, saveSucceeds);
     assert.equal(claim, null);
     assert.equal(ctx.syncState.busy, false);
     assert.equal(retirements, 1);
-    assert.deepEqual(ctx.appState.words.map(({ term }) => term), [saveSucceeds ? "foreign" : "keep"]);
     assert.equal(active, saveSucceeds ? null : credential);
+    const keptWords = outcome === "fallback" ? ["keep"] : ["keep", "answered while retiring"];
+    const offer = vm.runInContext("pendingSyncMergeOffer", ctx);
+    assert.deepEqual(ctx.appState.words.map(({ term }) => term), saveSucceeds ? ["foreign"] : keptWords);
+    if (saveSucceeds) {
+      assert.deepEqual(offer.snapshot.words.map(({ term }) => term), keptWords);
+      assert.equal(offer.wordCount, keptWords.length);
+    }
+    assert.ok(ctx.syncState.requestGen > genWhileRetiring, "退役を待つ間に始まった旧V2の取得を捨てる");
   }
 });
+
+for (const [name, args, result] of [
+  ["adoptForeignSyncId", [FOREIGN], "pending"],
+  ["switchNativeV2ToForeignLegacy", [FOREIGN, ROOM], false],
+  ["issueNewSyncId", [], undefined],
+  ["connectWordsnapSync", [], undefined],
+]) {
+  test(`別タブによる停止中の ${name} は、保存先を書き換えず再読み込みを案内する`, async () => {
+    const { ctx, requests } = legacySwitchSandbox();
+    vm.runInContext(`${extractFunction("issueNewSyncId")}\nsyncTargetHalted = true;`, ctx);
+    ctx.localStorage.setItem(ctx.SYNC_ID_KEY, ROOM_B);
+    const writes = [];
+    const setItem = ctx.localStorage.setItem;
+    ctx.localStorage.setItem = (key, value) => { writes.push([key, value]); setItem(key, value); };
+    const url = ctx.window.location.href;
+    ctx.elements.syncIdInput.value = FOREIGN;
+    ctx.elements.syncSwitchWarning = { hidden: true };
+    Object.assign(ctx, {
+      generateSyncId: () => FOREIGN, updateSyncBadge() {},
+      hasV2NativeProvenance: () => true,
+      loadForeignLegacyStateForNativeSwitch: async () => { requests.push(["GET", FOREIGN]); throw new Error("offline"); },
+    });
+    if (name === "switchNativeV2ToForeignLegacy") ctx.getActiveV2Credential = () => ({ roomId: ROOM });
+
+    assert.equal(await ctx[name](...args), result);
+    assert.deepEqual(writes, []);
+    assert.deepEqual(requests, []);
+    assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), ROOM_B);
+    assert.equal(ctx.window.location.href, url);
+    assert.equal(ctx.syncState.adoptInFlight, null);
+    assert.match(ctx.status, /同期先が別のタブで変わりました。このタブを再読み込みしてください。/);
+    assert.equal(ctx.elements.syncSwitchWarning.hidden, false, "設定の外のバナーにも出す");
+    assert.equal(ctx.elements.syncSwitchWarning.textContent, ctx.status);
+  });
+}
 
 test("旧キーの切り替えが成功したら、端末を置き換え、合流を選ぶまでは送信しない", async () => {
   const { ctx, requests } = legacySwitchSandbox();

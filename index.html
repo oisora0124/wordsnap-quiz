@@ -7487,7 +7487,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.169</span>
+        <span class="app-footer-version">バージョン 1.0.170</span>
         <span class="app-footer-note">
           ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
         </span>
@@ -7673,7 +7673,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.169";
+  const APP_REV = "1.0.170";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -23993,7 +23993,13 @@ function haltSyncForForeignTarget() {
   stopSyncPolling();
   bumpSyncRequestGen();
   syncState.connected = false;
-  setSyncStatus("同期先が別のタブで変わりました。このタブを再読み込みしてください。", "error");
+  const message = "同期先が別のタブで変わりました。このタブを再読み込みしてください。";
+  setSyncStatus(message, "error");
+  // 同期の表示は設定の中にしか無いので、共有リンクのバナーにも出す。
+  if (elements.syncSwitchWarning) {
+    elements.syncSwitchWarning.textContent = message;
+    elements.syncSwitchWarning.hidden = false;
+  }
 }
 
 // true なら、このタブは送受信も合流もしてはいけない。
@@ -24614,6 +24620,10 @@ async function connectV2NativeSync() {
 }
 
 async function connectWordsnapSync(options = {}) {
+  if (syncTargetChangedElsewhere()) {
+    haltSyncForForeignTarget();
+    return;
+  }
   if (!elements.syncIdInput) return;
   if (syncState.adoptInFlight) return; // 切り替え先を読み込む間は、端末のデータを別のキーと合流させない
   if (syncRequestRoute().isV2Native) return connectV2NativeSync(options);
@@ -24765,10 +24775,14 @@ function hasUnsentSyncChanges() {
 
 function shouldPauseSyncSwitch(newId, expectedSyncId, warning) {
   const { dirtyGen, persistEditGen, requestGen } = syncState;
-  if (!expectedSyncId || !hasUnsentSyncChanges()) return false;
-  if (warning && warning.dirtyGen === dirtyGen && warning.persistEditGen === persistEditGen) return false;
-  pendingSyncSwitchWarning = { newId, expectedSyncId, requestGen, dirtyGen, persistEditGen };
-  const message = "まだ送れていない変更があります。通信を確かめて少し待つか、このまま切り替えるなら、もう一度切り替えの操作をしてください。";
+  // 復元の途中で切り替えると、端末にだけある内容が失われるか、切り替え先に混ざる。読み終わるまで始めない。
+  const restoring = !recoverPersistedSettled;
+  if (!restoring && (!expectedSyncId || !hasUnsentSyncChanges())) return false;
+  if (!restoring && warning && warning.dirtyGen === dirtyGen && warning.persistEditGen === persistEditGen) return false;
+  if (!restoring) pendingSyncSwitchWarning = { newId, expectedSyncId, requestGen, dirtyGen, persistEditGen };
+  const message = restoring
+    ? "この端末に保存した内容をまだ読み込んでいます。少し待ってから、もう一度切り替えの操作をしてください。変わらないときは、ページを再読み込みしてください。"
+    : "まだ送れていない変更があります。通信を確かめて少し待つか、このまま切り替えるなら、もう一度切り替えの操作をしてください。";
   setSyncStatus(message, "error");
   // 同期の表示は設定の中にしか無いので、共有リンクのバナーにも出す。
   if (elements.syncSwitchWarning) {
@@ -25383,6 +25397,10 @@ async function restoreNativeV2AfterFailedLegacySwitch(
 // nativeからlegacyへ切り替える場合だけ、先にリンク先の正常応答を確認する。
 // V2資格情報を退役させた後は取得済みstateを適用するため、通信失敗で旧V2だけ失う状態を作らない。
 async function switchNativeV2ToForeignLegacy(foreignId, expectedRoomId) {
+  if (syncTargetChangedElsewhere()) {
+    haltSyncForForeignTarget();
+    return false;
+  }
   const credential = getActiveV2Credential();
   if (
     !credential ||
@@ -25438,7 +25456,6 @@ async function switchNativeV2ToForeignLegacy(foreignId, expectedRoomId) {
     setSyncStatus("切り替え前のデータを保護できないため、切り替えを中止しました。", "error");
     return false;
   }
-  const previousWordCount = previousSnapshot.words.length;
   stopSyncPolling();
   bumpSyncRequestGen();
 
@@ -25461,6 +25478,15 @@ async function switchNativeV2ToForeignLegacy(foreignId, expectedRoomId) {
   }
 
   try {
+    // 退役を待つ間の解答も合流や復元に使う。
+    try {
+      previousSnapshot = snapshotState();
+    } catch {
+      // 控えを取り直せなくても、退役前の控えが残っている。
+    }
+    const previousWordCount = previousSnapshot.words.length;
+    // 退役を待つ間に始まった旧V2の取得を捨てる。残すと、切り替え後の同期が「別タブの変更」と誤って止まる。
+    bumpSyncRequestGen();
     // ここから最初のawaitまでは、永続identityとメモリidentityを一続きに切り替える。
     localStorage.setItem(SYNC_ID_KEY, foreignId);
     syncState.id = foreignId;
@@ -25559,6 +25585,10 @@ function showSyncSwitchConfirm(foreignId, ownId) {
 // 古いキーのサーバー保存分は消せない（消す権限＝そのキーを知っていること自体なので、
 // 消しても意味がない）。この点は設定の説明文で明示している。
 async function issueNewSyncId() {
+  if (syncTargetChangedElsewhere()) {
+    haltSyncForForeignTarget();
+    return;
+  }
   // 新しい保管場所への保存に失敗したときも他端末と同じ場所へ戻れるよう、
   // 切り替え前のキーとリビジョンを退避してから発行処理を始める。
   // キーの切り替えを読み込んでいる途中なら、読み込めていないそのキーではなく、切り替え前のキーを戻り先にする。
@@ -25648,6 +25678,10 @@ async function issueNewSyncId() {
 // この間の同期（取得・送信・接続）を止める。待ちの途中でさらに別のキーへ切り替えたときは、
 // 最初の戻り先を引き継ぐ（読み込めていない途中のキーへ戻さない）。
 async function adoptForeignSyncId(newId) {
+  if (syncTargetChangedElsewhere()) {
+    haltSyncForForeignTarget();
+    return "pending";
+  }
   // 送信を待っている間に別の操作が出した警告は、今回の操作では確認済みにならない。
   const warning = syncSwitchWarningFor(newId);
   if (hasUnsentSyncChanges() && !(await flushPendingSyncPushBeforeSwitch())) return;
@@ -40924,7 +40958,8 @@ async function recoverPersisted() {
   const generationAtStart = recoveryGeneration;
   try {
     if (navigator.storage && navigator.storage.persist) {
-      await navigator.storage.persist();
+      // 許可の確認に答えるまで返らないブラウザがあるので、復元を待たせない。
+      navigator.storage.persist().catch(() => {});
     }
   } catch {
     // ignore
@@ -41091,9 +41126,10 @@ async function purgeStaleAppCaches() {
     if (!rev) return; // 版が読めないときは何もしない（現行キャッシュを誤って消さない）
     const current = `wordsnap-v7-${rev}`;
     const keys = await caches.keys();
+    let shellToRetry;
     for (const key of keys) {
       if (!key.startsWith("wordsnap-") || key === current) continue;
-      // SW の activate より先にここで消すこともあるので、同じくOCR資産だけは専用キャッシュへ移してから消す
+      // SW の activate より先に消す場合もOCR資産が残るようにする
       // （名前・対象は wordsnap-sw.js の OCR_CACHE_NAME / isOcrAsset と揃える）
       try {
         const source = await caches.open(key);
@@ -41106,7 +41142,29 @@ async function purgeStaleAppCaches() {
       } catch {
         // 移せなくても次にOCRを使うとき取り直せる
       }
-      await caches.delete(key);
+      try {
+        if (!shellToRetry && !(await caches.match("./", { cacheName: current }))) {
+          // 旧SWが取得済みの現行本体なら、事前取得が失敗した場合もオフラインで使える。
+          const response = await caches.match("./", { cacheName: key });
+          if (response && (await response.clone().text()).includes(`const APP_REV = "${rev}"`)) {
+            shellToRetry = response;
+            const target = await caches.open(current);
+            if (!(await target.match("./"))) await target.put("./", response.clone());
+            shellToRetry = null;
+          }
+        }
+      } catch {
+        // 容量不足に備え、古いキャッシュを消してから再試行する。
+      }
+      try {
+        await caches.delete(key);
+      } catch {
+        // ほかの古いキャッシュの掃除を続ける。
+      }
+    }
+    if (shellToRetry) {
+      const target = await caches.open(current);
+      if (!(await target.match("./"))) await target.put("./", shellToRetry);
     }
   } catch {
     // 掃除は補助。失敗してもアプリの動作には影響しない
