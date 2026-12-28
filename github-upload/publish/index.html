@@ -7487,7 +7487,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.170</span>
+        <span class="app-footer-version">バージョン 1.0.171</span>
         <span class="app-footer-note">
           ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
         </span>
@@ -7673,7 +7673,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.170";
+  const APP_REV = "1.0.171";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -19870,11 +19870,12 @@ function showRecoveryPrompt() {
   elements.recoveryPromptBackdrop.hidden = false;
   document.body.classList.add("tutorial-open");
   elements.recoveryPromptNewButton?.focus();
-  trackUsage("recovery-prompt-shown");
   return true;
 }
 
 function dismissRecoveryPrompt() {
+  // 表示だけで終わる自動アクセスを数えないよう、閉じたときに記録する。
+  trackUsage("recovery-prompt-shown");
   if (elements.recoveryPromptBackdrop) elements.recoveryPromptBackdrop.hidden = true;
   document.body.classList.remove("tutorial-open");
   recoveryPromptReturnFocus?.focus?.();
@@ -21440,7 +21441,7 @@ function hasV2NativeProvenance(credential) {
 }
 
 function preserveV2NativeProvenance(credential, identity = syncRequestRoute()) {
-  if (!identity?.isV2Native || hasV2NativeProvenance(credential)) return credential;
+  if ((identity?.expectedSyncId && !identity.isV2Native) || hasV2NativeProvenance(credential)) return credential;
   return { ...credential, provenance: SYNC_V2_NATIVE_PROVENANCE };
 }
 
@@ -22198,7 +22199,7 @@ function renderV2CredentialUi() {
 }
 
 function applySyncIdentityUi(identity = syncRequestRoute()) {
-  // 新規ユーザーの自動発行はここより前に終わっている。発行できた場合だけトグルが増える。
+  // 同期先が変わるたびに、AIキーの同期トグルを出せるか見直す。
   refreshAiKeySyncToggleVisibility();
   const isV2Native = Boolean(identity?.isV2Native);
   // data-sync-v2-state付きの要素はrenderV2CredentialUi()がactiveの有無で出し分けるため、
@@ -22260,6 +22261,7 @@ function activateV2Credential(credential, stateRev) {
   applySyncIdentityUi(syncRequestRoute());
   if (syncServerAvailable()) startSyncPolling();
   updateSyncBadge();
+  startSyncForFirstWord();
   return active;
 }
 
@@ -22274,8 +22276,12 @@ async function upgradeToV2() {
     setV2Status("この端末はすでに新方式で同期しています。", "live");
     return;
   }
-  if (!syncRequestRoute().legacyId || !syncServerAvailable()) {
+  if (!syncServerAvailable()) {
     setV2Status("新方式への移行には、https の同期ページから開く必要があります。", "error");
+    return;
+  }
+  if (!syncRequestRoute().legacyId) {
+    setV2Status("移行する同期先がまだありません。単語を追加すると、自動で同期が始まります。");
     return;
   }
   let credential;
@@ -24061,6 +24067,7 @@ function updateSyncBadge() {
   const badge = elements.syncBadge;
   if (!badge) return;
   const isOffline = navigator.onLine === false;
+  const pendingFirstWord = awaitingFirstWord && !syncRequestRoute().expectedSyncId;
   let state;
   let text;
   let title;
@@ -24087,15 +24094,14 @@ function updateSyncBadge() {
     title = "サーバーに保存・共有されています。タップで今すぐ同期。";
   } else {
     state = "idle";
-    text = "準備中…";
-    title = "";
+    text = pendingFirstWord ? "単語を追加すると同期" : "準備中…";
+    title = pendingFirstWord ? "単語を追加すると、サーバーへの自動保存が始まります。タップで同期の設定を開きます。" : "";
   }
   badge.dataset.state = state;
   if (elements.syncBadgeText) elements.syncBadgeText.textContent = text;
   badge.title = title;
   // ボタンなので、状態だけでなく押すと何が起きるかも読み上げる。
-  // サーバー保存が使えない場面では押しても更新できず、設定へ移動する。
-  const action = !syncServerAvailable()
+  const action = !syncServerAvailable() || pendingFirstWord
     ? "押すと設定を開きます"
     : isOffline
       ? "オンラインに戻ると自動で同期します"
@@ -24706,6 +24712,7 @@ function scheduleSyncPush() {
   // 【送信キュー】ここまでのローカル変更を「未送信世代」として記録する。
   // PUT送信中に進んだ世代は、送信完了後に pushWordsnapState 側が送り直す。
   syncState.dirtyGen += 1;
+  if (typeof startSyncForFirstWord === "function") void startSyncForFirstWord();
   const identity = typeof syncRequestRoute === "function"
     ? syncRequestRoute()
     : { expectedSyncId: syncState.connected ? "connected" : "" };
@@ -25927,10 +25934,7 @@ function revokeStartupGeneratedLegacyIdentity() {
   }
 }
 
-// 段階5-3a: 新規ユーザーのidentity確立。今はlegacyキーの自動発行だけだが、
-// 5-3bでこの手前にV2の自動発行を挟む。どの経路を通っても**必ずlegacyへ着地する**
-// ことがこの関数の契約で、着地に失敗した場合だけ false を返す。着地しないまま
-// 抜けると、新規ユーザーが同期の無い状態で取り残される。
+// 単語のある新規端末で従来方式に着地し、自動保存を始めるためのキーを作る。
 function establishLegacyIdentity() {
   try {
     const generatedId = generatePrivateKey();
@@ -25993,11 +25997,11 @@ function startSyncWithEstablishedIdentity({ keyGenerationFailed, identityDecisio
 }
 
 // 段階5-3b: 新規ユーザーへのV2ネイティブ資格情報の自動発行。
-// 起動経路で走るので、どんな失敗でも**必ず false を返して legacy へ倒す**のが契約。
+// 単語が入ってから発行を試し、失敗時は既存の同期先への合流かlegacyで自動保存を始める。
 // サーバー側の SYNC_V2_NATIVE_DEFAULT が立つまでは常に403が返るため、
 // この段階では実質的に常にlegacyへ倒れる＝挙動不変。
 // 短すぎると低速回線で不要にlegacyへ倒れ、「新規ユーザーをV2で始める」目的が薄れる。
-// 長すぎると起動直後の無言時間が延びる。倒れること自体は安全（従来どおり動く）なので、
+// 長すぎると自動保存の開始が遅れるため、
 // 低速回線の実測に耐える程度に取り、通常同期の60秒とは別に短く保つ。
 const V2_NATIVE_ISSUE_TIMEOUT_MS = 10000;
 
@@ -26018,7 +26022,12 @@ async function issueV2NativeCredential() {
 
     // 送信bodyを組む直前の語数。応答待ちの間に増えた分はこの成功では保証されない。
     const issuedWordCount = appState?.words?.length || 0;
+    const state = buildSyncPayloadState();
     credential = writeV2Credential(pendingV2Credential("create"));
+    // 最初の保存は1500語の単語集のこともある。圧縮しないと約0.8MBになり、遅い回線では時間切れになる。
+    const stateGz = syncShouldCompress()
+      ? await gzipJsonToBase64(JSON.stringify(state)).catch(() => null)
+      : null;
     const response = await v2Fetch(
       `${v2SyncEndpoint(credential.roomId)}&create=1&native=1`,
       {
@@ -26029,7 +26038,7 @@ async function issueV2NativeCredential() {
           "x-room-key": credential.secret,
         },
         body: JSON.stringify({
-          state: buildSyncPayloadState(),
+          ...(stateGz ? { stateGz, format: "gzip-base64" } : { state }),
           learningSchemaVersion: Math.max(
             LEARNING_SCHEMA_VERSION,
             Number(appState.learningSchemaVersion) || 0,
@@ -26042,7 +26051,7 @@ async function issueV2NativeCredential() {
 
     // 展開制御による拒否。恒常的な拒否なので再試行しない。手動createは一般の403を
     // 「room衝突」とみなしてroomIdを替えて再試行するが、ここでそれをやると
-    // フラグが未設定の間、起動のたびに無駄な再試行が4回走る。statusだけでなく
+    // フラグが未設定の間、無駄な再試行が4回走る。statusだけでなく
     // codeまで見て、一般の403処理より先に確定させる。
     if (response.status === 403 && data?.code === "native-default-disabled") return false;
 
@@ -26052,15 +26061,7 @@ async function issueV2NativeCredential() {
       if (localStorage.getItem(SYNC_ID_KEY) !== null) return false;
       const stored = readV2Credential();
       if (stored?.status !== "pending" || stored.roomId !== credential.roomId) return false;
-      // ネイティブ印はここで付ける。preserveV2NativeProvenance は「既にネイティブな
-      // identityの印を保つ」関数で、新規に付けはしない（発行時点では資格情報がまだ
-      // pendingなので syncRequestRoute() は legacy を返し、isV2Native は false）。
-      // 印が無いと isV2Native が永久に false のままになり、
-      //   ・次回起動で shouldAutoGenerateLegacy が真になって余計なlegacyキーが生え、
-      //     「個人リンク」が空のlegacy部屋を指す（別端末で開くと単語が消えて見える）
-      //   ・引き継ぎコードの保管催促（shouldPromptV2CodeBackup）が出ない
-      //   ・段階2で用意したネイティブ用のUIと接続経路が効かない
-      // という段階2〜4の保護が丸ごと無効になる。
+      // 自動発行をネイティブとして記録し、次回起動時の余計なlegacy発行を防ぐ。
       activateV2Credential(
         { ...credential, provenance: SYNC_V2_NATIVE_PROVENANCE },
         data.stateRev,
@@ -26071,7 +26072,7 @@ async function issueV2NativeCredential() {
       return true;
     }
     // ここに来る全ケース（未知の4xx・413・422・429・5xx・parse失敗）をlegacyへ倒す。
-    // 起動経路なので、判断がつかないときに粘るより従来方式で確実に動かすほうがよい。
+    // 判断がつかないときは、従来方式で自動保存を始める。
     return false;
   } catch {
     // 通信断・タイムアウト・localStorage不可、いずれもlegacyへ倒す。
@@ -26088,9 +26089,7 @@ async function issueV2NativeCredential() {
   }
 }
 
-// 段階5-3b: 新規ユーザーのidentity確立（非同期）。V2発行を試し、成否に関わらず
-// **必ずlegacyへ着地させてから** UI反映と接続開始へ進む。着地しないまま抜けると、
-// 新規ユーザーが同期の無いまま取り残される。
+// 単語のある新規端末で、V2発行の結果に応じて同期先を確定し、自動保存を始める。
 async function bootstrapNewUserIdentity({ foreignSyncId, identityDecisionDeferred }) {
   let keyGenerationFailed = false;
   try {
@@ -26105,11 +26104,10 @@ async function bootstrapNewUserIdentity({ foreignSyncId, identityDecisionDeferre
       // そのまま新しいキーを作ると別タブの保存先を奪い、同じ端末の2タブが別々の
       // 保存先へ送り続けてデータが割れる。既に決まっていれば、それに合流する。
       const settledLegacyId = cleanSyncId(localStorage.getItem(SYNC_ID_KEY));
-      if (getActiveV2Credential()) {
-        // 別タブがV2を確定済み。こちらは何も足さない。
-      } else if (settledLegacyId) {
+      if (settledLegacyId) {
+        // V2が有効でも読み込む（起動時と同じ）。無いと旧方式から移行した端末で接続が始まらない。
         syncState.id = settledLegacyId;
-      } else {
+      } else if (!getActiveV2Credential()) {
         keyGenerationFailed = !establishLegacyIdentity();
       }
     }
@@ -26131,6 +26129,28 @@ async function bootstrapNewUserIdentity({ foreignSyncId, identityDecisionDeferre
     }
     startSyncWithEstablishedIdentity({ keyGenerationFailed, identityDecisionDeferred });
   }
+}
+
+let awaitingFirstWord = false;
+let firstWordTimer = 0;
+
+function startSyncForFirstWord() {
+  window.clearTimeout(firstWordTimer);
+  if (!awaitingFirstWord || appState.words.length === 0 || navigator.onLine === false) return;
+  // 別タブの処理中、引き継ぎコードで接続するかの確認中、手動の作成・合流の途中に部屋を作ると、
+  // 同期先が割れる。終わっても知らせは来ないので、次の保存を待たずに見に行く。
+  if (identityClaimBlocksDecision() || pendingImportV2Credential || syncState.v2Busy) {
+    firstWordTimer = window.setTimeout(startSyncForFirstWord, 2000);
+    return;
+  }
+  awaitingFirstWord = false;
+  if (syncState.connected) {
+    // 手動の作成・合流を待つ間に保存した分を送る。
+    scheduleSyncPush();
+    return;
+  }
+  return bootstrapNewUserIdentity({ foreignSyncId: "", identityDecisionDeferred: false })
+    .then(moveUndoToFirstRoom);
 }
 
 function startOtherTabWatch() {
@@ -26227,13 +26247,12 @@ function initWordsnapSync() {
   // 確認が済むまでは元のキーのまま（＝リモートと分離。リンク先へは何も送信しない）
   syncState.id = identityDecisionDeferred ? "" : startupDecision.legacyId;
 
-  // http/https では、個人キーが無ければ自動発行し、サーバー保存（耐久化）を有効にする。
-  // 段階5-3b: 資格情報の痕跡が無いと確定している端末だけ、先にV2の発行を試す。
-  // その場合の発行は bootstrapNewUserIdentity が最後まで面倒を見る（この関数は同期なので、
-  // ここでは「保留する」ことだけを決めて、着地は末尾の分岐へ委ねる）。
+  // 空の新規端末は、単語を保存するまでサーバーに同期先を作らない。
   let deferredNewUserBootstrap = false;
   if (startupDecision.shouldAutoGenerateLegacy && !identityDecisionDeferred && syncServerAvailable()) {
-    if (v2NativeIssueAllowed()) {
+    if (!syncRequestRoute().expectedSyncId && appState.words.length === 0) {
+      awaitingFirstWord = true;
+    } else if (v2NativeIssueAllowed()) {
       deferredNewUserBootstrap = true;
     } else {
       keyGenerationFailed = !establishLegacyIdentity();
@@ -26407,6 +26426,7 @@ function initWordsnapSync() {
   // 差分が無かったとき（＝オフライン中の自分の進捗が未送信のとき）だけ明示的に押し込む。
   // 未接続(connected=false)でも force で押し込む（多重実行は pulling/pushing ガードが防ぐ）。
   const syncOnReconnect = async () => {
+    void startSyncForFirstWord();
     if (!syncRequestRoute().expectedSyncId || !syncServerAvailable()) return;
     try {
       const changed = await pullWordsnapState({ silent: true });
@@ -26419,12 +26439,12 @@ function initWordsnapSync() {
   window.addEventListener("online", syncOnReconnect);
   window.addEventListener("offline", updateSyncBadge);
 
-  // ヘッダーの同期バッジ：タップで今すぐ同期（サーバー利用不可なら設定の説明へ）
+  // すぐに同期できる同期先が無い場合は、設定から引き継ぎや接続ができる。
   elements.syncBadge?.addEventListener("click", () => {
-    if (syncServerAvailable()) {
-      pullWordsnapState();
-    } else {
+    if (!syncServerAvailable() || (awaitingFirstWord && !syncRequestRoute().expectedSyncId)) {
       setActiveStep("settings", { scroll: true });
+    } else {
+      pullWordsnapState();
     }
   });
   // 「同期済み・○分前」の経過表示を定期的に更新
@@ -26437,6 +26457,10 @@ function initWordsnapSync() {
   }
   // 別の共有リンクを開いている場合は確認バナーを出す（確認までは元のキーで通常同期）
   if (foreignSyncId) showSyncSwitchConfirm(foreignSyncId, storedSyncId);
+  if (awaitingFirstWord) {
+    setSyncStatus("単語を追加すると、サーバーへの自動保存が始まります。");
+    return;
+  }
   if (deferredNewUserBootstrap) {
     // 発行の応答を待つ間、画面を無言にしない。着地後にこの文言は上書きされる。
     setSyncStatus("サーバー保存の準備中です…");
@@ -26560,9 +26584,14 @@ function offerUndo(snapshot) {
   // V2合流専用の導線は、合流処理側がこの直後にだけ表示する。
   // ほかの操作がUndoを置き換えた場合は古い合流導線を残さない。
   setV2JoinUndoVisible(false);
+  storeUndo();
+  if (elements.undoButton) elements.undoButton.hidden = false;
+}
+
+function storeUndo() {
   const json = JSON.stringify({
     createdAt: undoCreatedAt,
-    state: snapshot,
+    state: undoSnapshot,
     after: undoAfterSignature,
     target: undoTarget,
     epoch: undoEpoch,
@@ -26572,7 +26601,13 @@ function offerUndo(snapshot) {
   } catch {
     // 保存領域が使えない場合も、このタブ内の1回取り消しは維持する
   }
-  if (elements.undoButton) elements.undoButton.hidden = false;
+}
+
+// 同期先が無いうちに作った Undo を、その単語のために作った部屋のものとして扱う。
+function moveUndoToFirstRoom() {
+  if (!undoSnapshot || undoTarget !== "") return;
+  undoTarget = currentUndoTarget();
+  storeUndo();
 }
 
 function clearUndo() {
@@ -40896,7 +40931,7 @@ function releaseIdentityClaim(token) {
 //   pending      … 復元がまだ確定していない（4秒フォールバック起動はここに当たる）
 //   settled      … localStorageにもIndexedDBにも資格情報の痕跡が無いと確認できた
 //   inconclusive … 読めなかった、痕跡が残っている、または既に資格情報を持っている
-// settled 以外は必ずlegacy側へ倒す。legacyは後からupgradeできるが、
+// 単語が入って自動発行を判断するとき、settled 以外ではlegacy側へ倒す。legacyは後からupgradeできるが、
 // 誤発行したV2は既存データと切り離されたまま取り返しがつかない。
 let v2RecoveryBarrierState = "pending";
 

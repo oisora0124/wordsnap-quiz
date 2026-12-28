@@ -95,6 +95,12 @@ test("案内の「新しく始める」はチュートリアルへ、「コー�
   assert.doesNotMatch(block, /localStorage\.(setItem|removeItem)|syncState\.\w+\s*=/);
 });
 
+test("復元案内の利用統計は表示時には送らず、閉じたときに記録する", () => {
+  const event = /trackUsage\("recovery-prompt-shown"\)/;
+  assert.doesNotMatch(extractFunction("showRecoveryPrompt"), event);
+  assert.match(extractFunction("dismissRecoveryPrompt"), event);
+});
+
 // ---- 2. パスワード（キーチェーン）への控え ----
 test("引き継ぎコードはパスワード欄＋username欄の form にあり、submit は送信せず、本人が「保存した」を押すまで控え済みにしない", () => {
   const form = html.slice(html.indexOf('<form id="syncV2KeychainForm"'), html.indexOf("</form>", html.indexOf('<form id="syncV2KeychainForm"')));

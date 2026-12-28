@@ -431,6 +431,7 @@ function jsonImportSandbox(activeRoomId = "") {
     "function renderAll() {}",
     "function applyMergedRemoteState(remote, options) { trackApply(options.sync); appState = options.merged; }",
     "function trackUsage() {}",
+    "function startSyncForFirstWord() {}",
     html.slice(start, end),
     "globalThis.__j = { state: () => appState, status: () => __status, undo: () => __undo, cleared: () => __cleared, quiz: () => currentQuiz, selected: () => selectedIds.size };",
   ];

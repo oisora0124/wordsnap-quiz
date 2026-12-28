@@ -207,6 +207,8 @@ function undoSandbox() {
     extractFunction("currentUndoTarget"),
     extractFunction("snapshotState"),
     extractFunction("offerUndo"),
+    extractFunction("storeUndo"),
+    extractFunction("moveUndoToFirstRoom"),
     extractFunction("clearUndo"),
     "let undoInFlight = false;",
     "async " + extractFunction("performUndo"),
@@ -219,7 +221,7 @@ function undoSandbox() {
       " status: () => __status, saved: () => __saved, hasUndo: () => Boolean(undoSnapshot)," +
       " setPersistOk: (v) => { __persistOk = v; }, rendered: () => __rendered, quiz: () => currentQuiz, setQuiz: (q) => { currentQuiz = q; }," +
       " setDuringPersist: (f) => { __duringPersist = f; }," +
-      " setTarget: (t) => { __target = t; }, suspend: (v) => { undoSuspended = v; }, advanceEpoch: advanceUndoEpoch," +
+      " moveUndoToFirstRoom, setTarget: (t) => { __target = t; }, suspend: (v) => { undoSuspended = v; }, advanceEpoch: advanceUndoEpoch," +
       " raw: () => JSON.parse(__store[UNDO_STORAGE_KEY] || 'null') };",
   ];
   const sandbox = {};
@@ -2043,6 +2045,23 @@ test("元に戻す: 同じ同期先なら従来どおり。接続前（同期先
   await early.performUndo();
   assert.equal(early.getState().words.length, 0, "接続後は戻さない（空の同期先の Undo を別の同期先へ当てない）");
   assert.equal(early.hasUndo(), false);
+});
+
+test("元に戻す: 同期先が無いうちの Undo は、最初の単語で作った部屋へ引き継げば実行できる（別の部屋の Undo は移さない）", async () => {
+  const u = undoSandbox();
+  u.setState(baseState());
+  const snapshot = u.snapshotState();
+  u.getState().words = [];
+  u.offerUndo(snapshot);
+  u.setTarget("wr_" + "a".repeat(32));
+  u.moveUndoToFirstRoom();
+  assert.equal(u.raw().target, "wr_" + "a".repeat(32), "再読み込み後も使えるよう保存し直す");
+  u.setTarget("wr_" + "b".repeat(32));
+  u.moveUndoToFirstRoom();
+  assert.equal(u.raw().target, "wr_" + "a".repeat(32));
+  u.setTarget("wr_" + "a".repeat(32));
+  await u.performUndo();
+  assert.equal(u.getState().words.length, 2);
 });
 
 test("元に戻す: 復旧の確定で Undo 世代が進んだら、同じ同期先でも実行せずに捨てる（別タブの Undo）", async () => {
