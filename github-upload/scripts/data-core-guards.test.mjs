@@ -210,6 +210,8 @@ function undoSandbox() {
     extractFunction("storeUndo"),
     extractFunction("moveUndoToFirstRoom"),
     extractFunction("clearUndo"),
+    "let undoPrevious; let undoClaimToken = null;",
+    extractFunction("withdrawStaleUndo"),
     "let undoInFlight = false;",
     "async " + extractFunction("performUndo"),
     "async " + extractFunction("performUndoOnce"),
@@ -359,6 +361,273 @@ test("元に戻す: 同期で他端末の変更（語の追加・削除記録）
   assert.match(u.status().at(-1), /元に戻せませんでした/);
 });
 
+// 同期先の内容で置き換えた操作（合流・強制取得）を戻すときは、同期先と rev も合わせる。
+// 合わせないと、戻した古い内容が rev 一致のまま送られて部屋が上書きされる。
+const ROOM = (c) => ({ v: 2, status: "active", roomId: `wr_${c.repeat(32)}`, secret: `wk_${c.repeat(60)}`, origin: "" });
+const OWN = ROOM("a");
+const JOINED = ROOM("b");
+const CRED_KEY = "wordsnap-sync-credential:v2";
+
+function undoSyncSandbox() {
+  const has = (name) => html.includes(`function ${name}(`);
+  const pieces = [
+    ...COMMON,
+    "let __store = {}; let __idb = {};",
+    "const localStorage = {" +
+      " getItem: (k) => (Object.hasOwn(__store, k) ? __store[k] : null)," +
+      " setItem: (k, v) => { __store[k] = String(v); }," +
+      " removeItem: (k) => { delete __store[k]; } };",
+    "let __idbDeleteOk = true; let __claimOk = true; let __duringDelete = null; let __persistOk = true;",
+    "const window = { setTimeout: (f) => setTimeout(f, 20), clearTimeout: (t) => clearTimeout(t) };",
+    "let __deleteHangs = false; let __persistThrows = false;",
+    "const idb = {" +
+      " set: async (k, v) => { __idb[k] = v; return true; }," +
+      " get: async (k) => __idb[k] ?? null," +
+      " delete: async (k) => { if (__deleteHangs) await new Promise(() => {}); if (__duringDelete) __duringDelete(); if (!__idbDeleteOk) return false; delete __idb[k]; return true; } };",
+    "const UNDO_STORAGE_KEY = 'undo:test'; const UNDO_EPOCH_KEY = 'undo-epoch:test';",
+    extractConstant("SYNC_V2_CREDENTIAL_KEY"),
+    "const SYNC_V2_NATIVE_PROVENANCE = 'native';",
+    "let appState = { words: [], decks: [], deletions: {}, trash: [], quizCounter: 0, streak: { count: 0, best: 0 } };",
+    "let currentQuiz = null; const selectedIds = new Set();",
+    "const elements = { undoButton: { hidden: true } };",
+    "const syncState = { id: '', rev: 0, connected: false, v2Busy: false };",
+    "let undoSnapshot = null; let undoAfterSignature = null; let undoCreatedAt = 0; let undoTarget = null; let undoEpoch = null;",
+    "let undoPrevious; let undoClaimToken = null; let undoSuspended = false; let undoInFlight = false; let awaitingFirstWord = false;",
+    "let __status = []; let __gen = 0; let __polling = true; let __claims = 0; let __bootstrapped = 0;",
+    "function setStatus(m) { __status.push(m); } function setV2Status(m) { __status.push(m); }",
+    "function setV2JoinUndoVisible() {} function renderAll() {} function invalidatePersonalFactorCache() {}",
+    "function renderV2CredentialUi() {} function applySyncIdentityUi() {} function updateSyncBadge() {}",
+    "function setV2Busy(b) { syncState.v2Busy = b; }",
+    "function resetConnectedSyncTarget() {}",
+    "function bumpSyncRequestGen() { __gen += 1; }",
+    "function stopSyncPolling() { __polling = false; } function startSyncPolling() { __polling = true; }",
+    "function syncServerAvailable() { return true; }",
+    "async function acquireIdentityClaim() { if (!__claimOk) return ''; __claims += 1; return 't'; }",
+    "function releaseIdentityClaim(t) { if (t) __claims -= 1; }",
+    "function startSyncForFirstWord() { if (awaitingFirstWord && appState.words.length) __bootstrapped += 1; }",
+    "async function persistAppStateChecked() { if (__persistThrows) throw new Error('boom'); return __persistOk; }",
+    "function syncRequestRoute() { const c = getActiveV2Credential(); return { legacyId: syncState.id, expectedSyncId: c ? c.roomId : syncState.id }; }",
+    extractFunction("normalizeV2Credential"),
+    extractFunction("readV2Credential"),
+    extractFunction("getActiveV2Credential"),
+    extractFunction("backupActiveV2Credential"),
+    extractFunction("writeV2Credential"),
+    extractFunction("readUndoEpoch"),
+    extractFunction("currentUndoTarget"),
+    extractFunction("snapshotState"),
+    extractFunction("parseUndoSnapshot"),
+    extractFunction("readLocalUndoSnapshot"),
+    extractFunction("readUndoPrevious"),
+    extractFunction("readLocalUndoRecordMeta"),
+    extractFunction("offerUndo"),
+    extractFunction("storeUndo"),
+    extractFunction("clearUndo"),
+    ...["withdrawStaleUndo", "applyUndoCredential", "resumeAfterUndoSyncSwitch"].filter(has).map(extractFunction),
+    ...["prepareUndoSyncSwitch"].filter(has).map((n) => "async " + extractFunction(n)),
+    "async " + extractFunction("performUndo"),
+    "async " + extractFunction("performUndoOnce"),
+    "globalThis.__u = {" +
+      " setState: (s) => { appState = s; }, getState: () => appState, snapshotState, offerUndo, performUndo, syncState," +
+      " write: writeV2Credential, read: readV2Credential, idb: () => __idb, store: () => __store," +
+      " reload: () => { const snap = readLocalUndoSnapshot(); const meta = readLocalUndoRecordMeta();" +
+      "   undoSnapshot = snap; ({ after: undoAfterSignature, createdAt: undoCreatedAt, target: undoTarget, epoch: undoEpoch, previous: undoPrevious } = meta); }," +
+      " set: (o) => { if ('claimOk' in o) __claimOk = o.claimOk; if ('deleteOk' in o) __idbDeleteOk = o.deleteOk;" +
+      "   if ('deleteHangs' in o) __deleteHangs = o.deleteHangs; if ('persistThrows' in o) __persistThrows = o.persistThrows;" +
+      "   if ('persistOk' in o) __persistOk = o.persistOk; if ('duringDelete' in o) __duringDelete = o.duringDelete; }," +
+      " status: () => __status, hasUndo: () => Boolean(undoSnapshot), info: () => ({ gen: __gen, polling: __polling, claims: __claims, bootstrapped: __bootstrapped, awaitingFirstWord }) };",
+  ];
+  const sandbox = { setTimeout, clearTimeout };
+  new Script(pieces.join("\n\n"), { filename: "data-core-undo-sync.js" }).runInNewContext(sandbox);
+  return sandbox.__u;
+}
+
+// previous の端末が joined に置き換わった直後の状態を作る。
+function replaced({ previous, joined = JOINED, legacyId = "", empty = false }) {
+  const u = undoSyncSandbox();
+  u.syncState.id = legacyId;
+  if (previous) u.write(previous);
+  u.setState(empty ? { ...baseState(), words: [] } : baseState());
+  const snapshot = u.snapshotState();
+  u.write(joined);
+  u.setState({ ...baseState(), words: [W("z", "zoo", "動物園", "d1")] });
+  u.syncState.rev = 7;
+  u.syncState.connected = true;
+  u.offerUndo(snapshot, { credential: previous, legacyId });
+  return u;
+}
+const terms = (u) => u.getState().words.map((w) => w.term).join();
+const unchanged = (u) => {
+  assert.equal(u.read().roomId, JOINED.roomId);
+  assert.equal(JSON.parse(u.idb()[CRED_KEY]).roomId, JOINED.roomId);
+  assert.equal(terms(u), "zoo");
+  assert.equal(u.syncState.v2Busy, false);
+  assert.equal(u.info().claims, 0);
+};
+
+for (const reload of [false, true]) {
+  const label = reload ? "（再読込後）" : "";
+
+  test(`元に戻す: 空の端末の合流は、資格情報を両方から消して同期先なしに戻す${label}`, async () => {
+    const u = replaced({ previous: null, empty: true });
+    if (reload) u.reload();
+    await u.performUndo();
+    assert.equal(u.read(), null);
+    assert.equal(u.store()[CRED_KEY], undefined);
+    assert.equal(u.idb()[CRED_KEY], undefined);
+    assert.equal(terms(u), "");
+    assert.equal(u.syncState.connected, false);
+    assert.equal(u.syncState.rev, 0);
+    assert.equal(u.info().polling, false, "合流先を見に行かない");
+    assert.equal(u.info().bootstrapped, 0);
+    assert.equal(u.info().awaitingFirstWord, true);
+    assert.equal(u.info().claims, 0);
+    assert.equal(u.syncState.v2Busy, false);
+    assert.match(u.status().at(-1), /合流先とはつながっていません/);
+  });
+
+  test(`元に戻す: 自分の部屋があれば、その資格情報に戻して rev=0${label}`, async () => {
+    const u = replaced({ previous: OWN });
+    if (reload) u.reload();
+    await u.performUndo();
+    assert.equal(u.read().roomId, OWN.roomId);
+    assert.equal(JSON.parse(u.idb()[CRED_KEY]).roomId, OWN.roomId);
+    assert.equal(u.syncState.rev, 0);
+    assert.equal(u.syncState.connected, true);
+    assert.equal(u.info().polling, true);
+    assert.equal(terms(u), "apple,bank");
+  });
+
+  test(`元に戻す: 旧キーの端末は V2 資格情報だけを消して旧キーに戻る${label}`, async () => {
+    const u = replaced({ previous: null, legacyId: "legacy-key" });
+    if (reload) u.reload();
+    await u.performUndo();
+    assert.equal(u.read(), null);
+    assert.equal(u.idb()[CRED_KEY], undefined);
+    assert.equal(u.syncState.id, "legacy-key");
+    assert.equal(u.syncState.connected, true);
+    assert.equal(u.syncState.rev, 0);
+    assert.equal(u.info().awaitingFirstWord, false);
+  });
+
+  test(`元に戻す: 同じ同期先（強制取得）は資格情報を変えず rev=0${label}`, async () => {
+    const u = replaced({ previous: JOINED });
+    if (reload) u.reload();
+    await u.performUndo();
+    assert.equal(u.read().roomId, JOINED.roomId);
+    assert.equal(u.syncState.rev, 0);
+    assert.ok(u.info().gen > 0);
+    assert.equal(terms(u), "apple,bank");
+  });
+}
+
+test("元に戻す: 端末への保存に失敗したら、資格情報も内容も合流後のままで控えが残る", async () => {
+  for (const previous of [null, OWN]) {
+    const u = replaced({ previous });
+    u.set({ persistOk: false });
+    await u.performUndo();
+    await Promise.resolve();
+    unchanged(u);
+    assert.equal(u.syncState.rev, 0);
+    assert.equal(u.syncState.connected, true);
+    assert.equal(u.info().polling, true);
+    assert.equal(u.hasUndo(), true);
+  }
+});
+
+test("元に戻す: IndexedDB の控えを消せない・claim が取れないときは何も変えず控えが残る", async () => {
+  for (const failure of [{ deleteOk: false }, { claimOk: false }]) {
+    const u = replaced({ previous: null });
+    u.set(failure);
+    await u.performUndo();
+    unchanged(u);
+    assert.equal(u.syncState.rev, 7);
+    assert.equal(u.hasUndo(), true);
+  }
+});
+
+test("元に戻す: 待つ間に内容が変わったら取り下げ、IndexedDB の控えも戻す", async () => {
+  const u = replaced({ previous: null });
+  u.set({ duringDelete: () => { u.getState().words[0].stats.correct += 1; } });
+  await u.performUndo();
+  await Promise.resolve();
+  unchanged(u);
+  assert.equal(u.hasUndo(), false);
+  assert.match(u.status().at(-1), /内容が変わった/);
+});
+
+test("元に戻す: credential の無い旧い記録と普通の操作では、rev も資格情報も変えない", async () => {
+  const u = undoSyncSandbox();
+  u.write(JOINED);
+  u.setState(baseState());
+  const snapshot = u.snapshotState();
+  u.getState().words = u.getState().words.filter((w) => w.id !== "a");
+  u.syncState.rev = 7;
+  u.offerUndo(snapshot);
+  assert.equal("previous" in JSON.parse(u.store()["undo:test"]), false);
+  u.reload();
+  await u.performUndo();
+  assert.equal(terms(u), "apple,bank");
+  assert.equal(u.syncState.rev, 7);
+  assert.equal(u.info().gen, 0);
+  assert.equal(u.read().roomId, JOINED.roomId);
+});
+
+for (const previous of [OWN, JOINED]) {
+  test(`元に戻す: 控えのあとに旧キーが変わっていたら取り下げる（previous=${previous.roomId.slice(0, 6)}）`, async () => {
+    const u = replaced({ previous, legacyId: "L1" });
+    u.reload();
+    u.syncState.id = "L2";
+    await u.performUndo();
+    unchanged(u);
+    assert.equal(u.syncState.rev, 7);
+    assert.equal(u.hasUndo(), false);
+    assert.match(u.status().at(-1), /同期先が変わった/);
+  });
+}
+
+test("元に戻す: 記録の資格情報が不正なら「資格情報なし」とみなさない", async () => {
+  const u = replaced({ previous: null });
+  const record = JSON.parse(u.store()["undo:test"]);
+  record.previous.credential = { v: 2, roomId: "bad" };
+  u.store()["undo:test"] = JSON.stringify(record);
+  u.reload();
+  await u.performUndo();
+  assert.equal(u.read().roomId, JOINED.roomId);
+});
+
+test("元に戻す: 同期先も戻すときは、合流先の削除記録を持ち込まない", async () => {
+  const u = undoSyncSandbox();
+  u.write(OWN);
+  const cat = W("c", "cat", "ねこ", "d1");
+  u.setState({ ...baseState(), trash: [{ id: "t1", word: cat, deletedAt: NOW - 1000 }] });
+  const snapshot = u.snapshotState();
+  const addedAt = snapshot.words[0].addedAt;
+  u.write(JOINED);
+  u.setState({ ...baseState(), words: [], trash: [], deletions: { apple: Date.now() }, trashPurges: { "d1:cat": NOW } });
+  u.offerUndo(snapshot, { credential: OWN, legacyId: "" });
+  await u.performUndo();
+  assert.equal(u.getState().words[0].addedAt, addedAt);
+  assert.equal(u.getState().deletions.apple, undefined);
+  assert.equal(u.getState().trash.length, 1);
+  assert.equal(u.getState().trashPurges["d1:cat"], undefined);
+});
+
+test("元に戻す: IndexedDB の削除が応答しなければ、消せなかった扱いで claim と v2Busy を解く", { timeout: 2000 }, async () => {
+  const u = replaced({ previous: null });
+  u.set({ deleteHangs: true });
+  await u.performUndo();
+  unchanged(u);
+  assert.equal(u.hasUndo(), true);
+});
+
+test("元に戻す: 途中で例外が出ても claim と v2Busy を解く", async () => {
+  const u = replaced({ previous: OWN });
+  u.set({ persistThrows: true });
+  await assert.rejects(u.performUndo());
+  assert.equal(u.info().claims, 0);
+  assert.equal(u.syncState.v2Busy, false);
+});
+
 // 起動時の実際の並び（parseUndoSnapshot 〜 performUndo の宣言・初期化）をそのまま動かす。
 // 宣言順を誤ると、保存済みの取り消しがある状態で再読込したときに TDZ で起動が止まる。
 function startupUndoRegion() {
@@ -464,7 +733,7 @@ test("元に戻す: 指紋は favoriteUpdatedAt も見る（値が同じで時�
 
 test("元に戻す: 起動時に保存した指紋を読み戻す配線がある", async () => {
   // 1.0.141: 作成時の同期先（target）も読み戻す
-  assert.match(html, /if \(undoSnapshot\) \(\{ after: undoAfterSignature, createdAt: undoCreatedAt, target: undoTarget, epoch: undoEpoch \} = readLocalUndoRecordMeta\(\)\);/);
+  assert.match(html, /if \(undoSnapshot\) \(\{ after: undoAfterSignature, createdAt: undoCreatedAt, target: undoTarget, epoch: undoEpoch, previous: undoPrevious \} = readLocalUndoRecordMeta\(\)\);/);
   assert.match(extractFunction("readLocalUndoRecordMeta"), /typeof record\?\.after === "string"/);
   assert.match(extractFunction("clearUndo"), /undoAfterSignature = null;\s*\n\s*undoCreatedAt = 0;/);
 });

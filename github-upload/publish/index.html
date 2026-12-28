@@ -7487,7 +7487,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.172</span>
+        <span class="app-footer-version">バージョン 1.0.173</span>
         <span class="app-footer-note">
           ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
         </span>
@@ -7673,7 +7673,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.172";
+  const APP_REV = "1.0.173";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -22497,6 +22497,8 @@ async function joinV2Room() {
 async function adoptV2Room(credential, { onBeforeReplace } = {}) {
   setV2Busy(true);
   setV2Status("引き継ぎコードを確認しています…");
+  // 通信を待つ間に別タブが同期先を変えていないかを、ここで読んだ値と比べる。
+  const previous = { credential: readV2Credential(), legacyId: syncRequestRoute().legacyId };
   try {
     let response;
     try {
@@ -22532,6 +22534,10 @@ async function adoptV2Room(credential, { onBeforeReplace } = {}) {
     }
 
     if (!onBeforeReplace && syncState.pushTimer && !(await flushPendingSyncPushBeforeSwitch())) return;
+    if (!onBeforeReplace && (syncTargetChangedElsewhere() || readV2Credential()?.roomId !== previous.credential?.roomId)) {
+      setV2Status("別のタブで同期先が変わったため、合流しませんでした。このページを再読み込みしてから、もう一度お試しください。", "error");
+      return;
+    }
     // 置換前のこの端末の内容を「元に戻す」へ退避する（サーバー内容での置き換えと同じ保護。
     // 合流先を貼り間違えても、端末ローカルの単語が復元不能にならない）。
     const localSnapshot = snapshotState();
@@ -22556,7 +22562,7 @@ async function adoptV2Room(credential, { onBeforeReplace } = {}) {
     }
     // 復旧では Undo を作らない（旧 appState を戻すと復旧先を空で上書きできる。設計書 §4.4 の 4）。
     if (onBeforeReplace) clearUndo();
-    else offerUndo(localSnapshot);
+    else offerUndo(localSnapshot, previous);
     // 合流先の内容をそのまま採用した＝この保存先に何語入っているかが確定している
     recordVerifiedSync(credential.roomId, appState.words.length);
     if (!onBeforeReplace) setV2JoinUndoVisible(true);
@@ -25124,7 +25130,7 @@ async function forcePullReplace() {
     persistAppState();
     syncState.applyingRemote = false;
     renderAll();
-    offerUndo(localSnapshot);
+    offerUndo(localSnapshot, { credential: readV2Credential(), legacyId: syncRequestRoute().legacyId });
     // 置換したのでローカル＝サーバー。この保存先に何語入っているかも確定している。
     recordVerifiedSync(remote.verifiedSyncTarget || pulledTarget, appState.words.length);
     setSyncStatus(
@@ -26501,6 +26507,13 @@ function readLocalUndoSnapshot() {
   }
 }
 
+// キー無し（旧い記録）と不正な値は undefined。credential の null（操作前は資格情報なし）とは扱いを分ける。
+function readUndoPrevious(value) {
+  if (typeof value?.legacyId !== "string") return undefined;
+  const credential = value.credential === null ? null : normalizeV2Credential(value.credential) || undefined;
+  return credential === undefined ? undefined : { credential, legacyId: value.legacyId };
+}
+
 // 再読込後も「その後に変わっていないか」を見られるよう、保存した指紋と提示時刻を読む
 // （旧い保存には指紋が無い。その場合は提示時刻と最後の保存時刻で判断する）。
 function readLocalUndoRecordMeta() {
@@ -26511,6 +26524,7 @@ function readLocalUndoRecordMeta() {
       createdAt: nonNegativeNumber(record?.createdAt),
       target: typeof record?.target === "string" ? record.target : null,
       epoch: Number.isInteger(record?.epoch) ? record.epoch : null,
+      previous: readUndoPrevious(record?.previous),
     };
   } catch {
     return { after: null, createdAt: 0, target: null, epoch: null };
@@ -26529,8 +26543,10 @@ let undoTarget = null;
 let undoEpoch = null;
 // パスキー復旧の処理中は Undo を受け付けない。
 let undoSuspended = false;
+// 同期先の内容で置き換える操作の直前の { credential, legacyId }。undefined＝そういう操作ではない。
+let undoPrevious;
 let undoSnapshot = readLocalUndoSnapshot();
-if (undoSnapshot) ({ after: undoAfterSignature, createdAt: undoCreatedAt, target: undoTarget, epoch: undoEpoch } = readLocalUndoRecordMeta());
+if (undoSnapshot) ({ after: undoAfterSignature, createdAt: undoCreatedAt, target: undoTarget, epoch: undoEpoch, previous: undoPrevious } = readLocalUndoRecordMeta());
 if (undoSnapshot && elements.undoButton) elements.undoButton.hidden = false;
 
 function snapshotState() {
@@ -26578,8 +26594,9 @@ function currentUndoTarget() {
   }
 }
 
-function offerUndo(snapshot) {
+function offerUndo(snapshot, previous) {
   undoSnapshot = snapshot;
+  undoPrevious = previous;
   undoAfterSignature = undoSignature(appState);
   undoCreatedAt = Date.now();
   undoTarget = currentUndoTarget();
@@ -26598,6 +26615,7 @@ function storeUndo() {
     after: undoAfterSignature,
     target: undoTarget,
     epoch: undoEpoch,
+    previous: undoPrevious,
   });
   try {
     localStorage.setItem(UNDO_STORAGE_KEY, json);
@@ -26619,6 +26637,7 @@ function clearUndo() {
   undoCreatedAt = 0;
   undoTarget = null;
   undoEpoch = null;
+  undoPrevious = undefined;
   setV2JoinUndoVisible(false);
   try {
     localStorage.removeItem(UNDO_STORAGE_KEY);
@@ -26631,6 +26650,8 @@ function clearUndo() {
 // 保存を待つ間に2回目が走ると、2回目は「内容が変わった」と判定して控えを消し、1回目の保存が
 // 失敗したときに戻せなくなる。進行中は受け付けない。
 let undoInFlight = false;
+// 同期先を戻す間の claim（取れる前は ""）。null でなければ v2Busy も立てている。
+let undoClaimToken = null;
 
 async function performUndo() {
   if (!undoSnapshot || undoInFlight || undoSuspended) return;
@@ -26639,17 +26660,24 @@ async function performUndo() {
     await performUndoOnce();
   } finally {
     undoInFlight = false;
+    if (undoClaimToken !== null) {
+      releaseIdentityClaim(undoClaimToken);
+      undoClaimToken = null;
+      setV2Busy(false);
+    }
   }
 }
 
-async function performUndoOnce() {
-  if (!undoSnapshot) return;
+// 実行してはいけない Undo なら、捨てて true。
+function withdrawStaleUndo() {
   // 作成時と同期先が違う（別タブで復旧・合流した等）Undo は実行せずに捨てる。
   // 復旧が確定した（Undo 世代が進んだ）後の Undo も同じく捨てる。
-  if ((undoTarget !== null && undoTarget !== currentUndoTarget()) || (undoEpoch !== null && undoEpoch !== readUndoEpoch())) {
+  // V2 が有効な間は旧キーが変わっても同期先に出ないので、別に比べる。
+  if ((undoPrevious && undoPrevious.legacyId !== syncRequestRoute().legacyId) ||
+      (undoTarget !== null && undoTarget !== currentUndoTarget()) || (undoEpoch !== null && undoEpoch !== readUndoEpoch())) {
     clearUndo();
     setStatus("同期先が変わったため、元に戻す操作を取り下げました。");
-    return;
+    return true;
   }
   // 取り消す操作のあとに学習・同期・編集で内容が変わっていたら、丸ごと戻すと
   // それらまで消えるので戻さない（削除した語は「削除済み」から個別に戻せる）。
@@ -26663,8 +26691,83 @@ async function performUndoOnce() {
     setStatus(
       "取り消す操作のあとに学習や同期で内容が変わったため、元に戻せませんでした。削除した単語は「削除済み」から戻せます。",
     );
+    return true;
+  }
+  return false;
+}
+
+// 同期先を戻す前の準備（await を含むものはここで済ませる）。続行できるときは true。
+// claim と v2Busy は performUndo の finally が解く。
+async function prepareUndoSyncSwitch(credential) {
+  if (syncState.v2Busy) {
+    setStatus("同期の設定を変更中です。終わってから、もう一度「元に戻す」を押してください。");
+    return false;
+  }
+  const snapshot = undoSnapshot;
+  setV2Busy(true);
+  undoClaimToken = "";
+  undoClaimToken = await acquireIdentityClaim("switch");
+  if (!undoClaimToken) {
+    setStatus("別のタブでこの端末の同期設定を変更中です。少し待ってから、もう一度「元に戻す」を押してください。");
+    return false;
+  }
+  // 戻し先が active でなければ IndexedDB の控えを先に消す。残ると次の起動で今の部屋へ戻ってしまう。
+  if (credential?.status !== "active") {
+    let removed = false;
+    let timer = 0;
+    try {
+      // 応答しない端末で claim と v2Busy が残り続けないよう打ち切る。遅れて消えても、下の控え直しが後に並ぶ。
+      removed = await Promise.race([
+        (async () => (await idb.delete(SYNC_V2_CREDENTIAL_KEY)) !== false &&
+          (await idb.get(SYNC_V2_CREDENTIAL_KEY)) == null)(),
+        new Promise((resolve) => { timer = window.setTimeout(() => resolve(false), 10000); }),
+      ]);
+    } catch {
+      removed = false;
+    } finally {
+      window.clearTimeout(timer);
+    }
+    if (!removed) {
+      backupActiveV2Credential(readV2Credential());
+      setStatus("同期の設定を安全に戻せないため、元に戻せませんでした。もう一度「元に戻す」を押してください。");
+      return false;
+    }
+  }
+  // 待つ間に編集（控えの破棄・差し替え）や同期が入っていないか。
+  if (undoSnapshot !== snapshot || withdrawStaleUndo()) {
+    // writeV2Credential は使わない（別タブが変えた同期先を、このタブが黙って受け入れてしまう）。
+    backupActiveV2Credential(readV2Credential());
+    return false;
+  }
+  return true;
+}
+
+// 資格情報と rev を差し替える。rev=0 なので次の送信は 409 になり、部屋の内容と合流してから送られる。
+function applyUndoCredential(credential) {
+  if (credential) writeV2Credential(credential);
+  else localStorage.removeItem(SYNC_V2_CREDENTIAL_KEY);
+  syncState.rev = 0;
+  syncState.connected = Boolean(syncRequestRoute().expectedSyncId);
+}
+
+// 同期先を差し替えた後の、表示と送受信の再開。
+function resumeAfterUndoSyncSwitch() {
+  renderV2CredentialUi();
+  applySyncIdentityUi(syncRequestRoute());
+  updateSyncBadge();
+  if (syncRequestRoute().expectedSyncId) {
+    if (syncServerAvailable()) startSyncPolling();
     return;
   }
+  awaitingFirstWord = true;
+  void startSyncForFirstWord();
+}
+
+async function performUndoOnce() {
+  if (!undoSnapshot || withdrawStaleUndo()) return;
+  const previous = undoPrevious;
+  const switching = Boolean(previous) && previous.credential?.roomId !== readV2Credential()?.roomId;
+  if (switching && !(await prepareUndoSyncSwitch(previous.credential))) return;
   const restored = consolidateSameNameDecks(normalizeState(undoSnapshot));
   // スナップショット取得後に付いた墓標（＝いま取り消した削除の記録）に復元語が負けないようにする。
   // 墓標は別端末へ同期済みの可能性があるため、取り除くだけでは不十分で、
@@ -26673,7 +26776,7 @@ async function performUndoOnce() {
   // ことがある）へ読み替えてから突き合わせる。読み替えないと戻した語の墓標を見落とす。
   const remapDeck = buildDeckIdRemap((appState && appState.decks) || [], restored.decks);
   const currentDeletions = {};
-  for (const [rawKey, ts] of Object.entries((appState && appState.deletions) || {})) {
+  for (const [rawKey, ts] of Object.entries((!switching && appState?.deletions) || {})) {
     const key = remapDeletionKeyWith(rawKey, remapDeck);
     currentDeletions[key] = Math.max(Number(currentDeletions[key] || 0), Number(ts || 0));
   }
@@ -26689,18 +26792,46 @@ async function performUndoOnce() {
     if (latest && latest >= wordAddedMs(word)) word.addedAt = revivedAddedAtIso(latest); // 墓標より新しい追加時刻にする
   }
   // 控えのあとに完全削除した、または同期で受け取った完全削除の記録を、取り消しで失わない。
-  restored.trashPurges = mergeTrashPurges([restored.trashPurges, appState?.trashPurges], remapDeck, Date.now());
+  restored.trashPurges = mergeTrashPurges([restored.trashPurges, switching ? {} : appState?.trashPurges], remapDeck, Date.now());
   restored.trash = restored.trash.filter((entry) => !(restored.trashPurges[trashKeyForWord(entry.word)] >= entry.deletedAt));
   // 端末への保存が済んだことを確かめてから「元に戻しました」と伝え、取り消しの控えを消す。
   // 保存領域が使えない端末では、従来はメモリ上だけ戻して成功と伝え、控えも消していたため、
   // 再読込で操作後の状態に戻り、やり直す手段も無かった。失敗したら戻す前の状態に返し、控えは残す。
   const before = appState;
+  const joined = switching ? readV2Credential() : null;
+  if (switching) {
+    stopSyncPolling();
+    bumpSyncRequestGen();
+    try {
+      applyUndoCredential(previous.credential);
+    } catch {
+      backupActiveV2Credential(joined);
+      resumeAfterUndoSyncSwitch();
+      setStatus("同期の設定を保存できないため、元に戻せませんでした。空き容量を確認して、もう一度「元に戻す」を押してください。");
+      return;
+    }
+  } else if (previous) {
+    // 同じ部屋のまま古い内容へ戻すので、そのまま送ると部屋を上書きする。rev=0 にして合流させる。
+    bumpSyncRequestGen();
+    syncState.rev = 0;
+  }
   appState = restored;
   // 丸ごと入れ替える操作なので、履歴から作る派生キャッシュ（適応SRSの係数・今日の問数）も捨てる
   invalidatePersonalFactorCache();
   const persisted = await persistAppStateChecked();
+  // 保存できず戻す前の appState へ返すときは、資格情報も合わせる。差し替わっていた場合は
+  // 戻し先で取得した内容なので、戻し先のままにする。
+  if (switching && !persisted && appState === restored) {
+    bumpSyncRequestGen();
+    try {
+      applyUndoCredential(joined);
+    } catch {
+      backupActiveV2Credential(joined);
+    }
+  }
   if (!persisted) {
     if (appState !== restored) {
+      if (switching) resumeAfterUndoSyncSwitch();
       // 保存を待つ間に同期の反映（appState の丸ごと差し替え）が入った。戻す前の状態へ返すと
       // その同期差分まで捨てるので、いまの状態を残す。控えは指紋が合わなくなっているので消す。
       clearUndo();
@@ -26710,6 +26841,7 @@ async function performUndoOnce() {
     }
     appState = before;
     invalidatePersonalFactorCache();
+    if (switching) resumeAfterUndoSyncSwitch();
     renderAll();
     setStatus(
       "端末に保存できなかったため、元に戻せませんでした（保存領域が使えないか、いっぱいです）。空き容量を確認して、もう一度「元に戻す」を押してください。",
@@ -26721,6 +26853,12 @@ async function performUndoOnce() {
   clearUndo(); // 使い終えた控えを消す
   renderAll();
   setStatus("元に戻しました。");
+  if (switching) {
+    resumeAfterUndoSyncSwitch();
+    setV2Status(syncRequestRoute().expectedSyncId
+      ? "合流前の内容と同期先に戻しました。"
+      : "合流前の内容に戻しました。合流先とはつながっていません。");
+  }
 }
 
 function deckName(id) {

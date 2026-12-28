@@ -231,6 +231,8 @@ async function runSuccessfulV2Join(app, transferCode) {
     selectedIds: new Set(),
     persistAppState: () => {},
     offerUndo: () => {},
+    readV2Credential: () => null,
+    syncTargetChangedElsewhere: () => false,
     recordVerifiedSync: () => {},
     setV2JoinUndoVisible: () => {},
     renderAll: () => {},
