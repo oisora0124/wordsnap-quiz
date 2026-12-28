@@ -217,6 +217,7 @@ function adoptSandbox({ localWords = [], localTrash = [], remoteState, choose = 
     selectedIds: new Set(),
     persistAppState: () => calls.push(["persist"]),
     offerUndo: () => calls.push(["offerUndo"]),
+    readV2Credential: () => null,
     clearUndo: () => calls.push(["clearUndo"]),
     recordVerifiedSync: () => {},
     setV2JoinUndoVisible: () => {},
@@ -273,6 +274,19 @@ function adoptSandbox({ localWords = [], localTrash = [], remoteState, choose = 
 
 const CREDENTIAL = { v: 2, status: "pending", roomId: ROOM_A, secret: SECRET, origin: "" };
 const REMOTE = () => ({ words: [word("r1", "apple", "rd")], decks: [{ id: "rd", name: "英単語" }], deletions: {}, trash: [] });
+
+test("adoptV2Room: 通常の合流は、別タブで同期先が変わっていたら何も変えずに中止する", async () => {
+  for (const change of [
+    (ctx) => { ctx.syncTargetHalted = true; },
+    (ctx) => { let reads = 0; ctx.readV2Credential = () => (reads++ === 0 ? null : { roomId: "other" }); },
+  ]) {
+    const ctx = adoptSandbox({ remoteState: REMOTE() });
+    change(ctx);
+    await ctx.adoptV2Room(CREDENTIAL);
+    assert.deepEqual(ctx.calls.filter(([k]) => ["activate", "persist", "offerUndo"].includes(k)), []);
+    assert.match(ctx.calls.filter(([k]) => k === "status").at(-1)[1], /別のタブで同期先が変わった/);
+  }
+});
 
 test("adoptV2Room: onBeforeReplace は置換前に必ず呼ばれ、null なら何も変えない", async () => {
   const ctx = adoptSandbox({ localWords: [word("l1", "zebra", "l1")], remoteState: REMOTE() });
