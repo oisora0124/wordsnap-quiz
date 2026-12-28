@@ -7487,7 +7487,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.171</span>
+        <span class="app-footer-version">バージョン 1.0.172</span>
         <span class="app-footer-note">
           ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
         </span>
@@ -7673,7 +7673,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.171";
+  const APP_REV = "1.0.172";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -24920,6 +24920,9 @@ async function pushWordsnapState(options = {}) {
     if (!handedOff && (syncState.pushQueued || syncState.dirtyGen > sentGen)) {
       syncState.pushQueued = false;
       scheduleSyncPush();
+      // 背面に回ったときの flush は送信中だと送れない。間隔を待つ間に凍結されうるので、ここですぐ送る。
+      // タイマー経由なのは、409 の再送で入れ子になった外側の finally が pushing を下ろした後に始めるため。
+      if (document.visibilityState === "hidden") window.setTimeout(flushPendingSyncPush, 0);
     } else if (!handedOff && retryNeeded) {
       scheduleSyncRetry(requestGen, requestedId, retryAttempt + 1);
     }
