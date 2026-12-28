@@ -287,7 +287,7 @@ test("V2ネイティブの発行は、必ず回復バリアの確定を通って
   // 発行リクエストの組み立ては1か所だけ（別経路でバリアを迂回させない）
   assert.equal((html.match(/create=1&native=1/g) || []).length, 1);
   // ネイティブ印を付ける場所は2つだけ。マジックな参照数ではなく、書き込み側を直接数える。
-  //   ・preserveV2NativeProvenance … 既にネイティブなら印を保つ
+  //   ・preserveV2NativeProvenance … 同期先が無い端末に印を付け、ネイティブ端末では印を保つ
   //   ・issueV2NativeCredential    … 自動発行のときに印を付ける（段階5-3b）
   // ここが増えたら、バリアを通らない別の生成経路が生えている。
   assert.equal(

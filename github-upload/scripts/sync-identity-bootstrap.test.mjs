@@ -1,10 +1,7 @@
 // Phase 2 段階5-3a（新規ユーザーのidentity確立を1か所へ集約）の凍結ゲート。
 //
-// 5-3b では、この手前に「V2ネイティブ資格情報の自動発行」を挟む。発行は
-// ネットワークを伴い、失敗もタイムアウトもする。そこで先に固定しておくのが
-// **着地保証** — どの経路を通っても、新規ユーザーは最後に必ず legacy キーを持つ。
-// ここが崩れると、新規ユーザーが同期の無いまま取り残される（サーバー保存も
-// 端末間の引き継ぎも効かず、端末を変えると単語が消えたように見える）。
+// 単語のある新規端末では、V2の自動発行が失敗しても同期先を確定し、
+// サーバー保存と端末間の引き継ぎを使えるようにする。
 //
 // このファイルは initWordsnapSync を**実際に実行して**呼び出し順・引数・最終状態を
 // 比較する。文字列の出現回数を数えるだけだと、配線を差し替えても通ってしまうため
@@ -38,13 +35,16 @@ function sourceBetween(startNeedle, endNeedle) {
 
 // 起動時のidentity確立まわりを丸ごと取り出す。syncStartupIdentityDecision は
 // 判定の本体なのでスタブにせず実物を使う。
-const INIT_SOURCE = sourceBetween(
-  "function syncStartupIdentityDecision",
-  "\nfunction saveState",
-);
+const INIT_SOURCE = [
+  sourceBetween("function syncStartupIdentityDecision", "\nfunction saveState"),
+  sourceBetween("function hasV2NativeProvenance", "\nfunction generateRandomHex"),
+  sourceBetween("function activateV2Credential", "\nfunction pendingV2Credential"),
+  sourceBetween("function updateSyncBadge", "\nfunction stateSignature"),
+  sourceBetween("function scheduleSyncPush", "\nfunction reserveSyncPush"),
+].join("\n");
 
-// addEventListener などを受け流すだけの要素スタブ。存在しないキーを触っても落ちない。
 function fakeElement(key) {
+  const handlers = new Map();
   return {
     __key: key,
     value: "",
@@ -55,11 +55,11 @@ function fakeElement(key) {
     isConnected: true,
     dataset: {},
     classList: { add() {}, remove() {}, contains: () => false },
-    addEventListener() {},
+    addEventListener: (type, handler) => handlers.set(type, handler),
     removeEventListener() {},
-    setAttribute() {},
+    setAttribute(name, value) { this[name] = value; },
     focus() {},
-    click() {},
+    click: () => handlers.get("click")?.(),
     closest: () => null,
   };
 }
@@ -68,6 +68,8 @@ async function makeInit({
   storedSyncId = "",
   urlSyncId = "",
   v2RoomId = "",
+  v2Native = true,
+  words = [{ id: "word-1" }],
   serverAvailable = true,
   claimBlocks = false,
   generateThrows = false,
@@ -91,7 +93,8 @@ async function makeInit({
   if (rawV2CredentialPresent) store.set("wordsnap-sync-credential:v2", "{壊れている");
   if (v2RoomId) {
     store.set("wordsnap-sync-credential:v2", JSON.stringify({
-      roomId: v2RoomId, secret: SECRET, status: "active", provenance: "native-default:v1",
+      roomId: v2RoomId, secret: SECRET, status: "active",
+      ...(v2Native ? { provenance: "native-default:v1" } : {}),
     }));
   }
 
@@ -105,7 +108,7 @@ async function makeInit({
     has: () => true,
   });
 
-  const syncState = { id: "", connected: false, pollTimer: 0 };
+  const syncState = { id: "", connected: false, pollTimer: 0, dirtyGen: 0 };
   let claimBlocked = claimBlocks;
   let applyCalls = 0;
   // 実物の syncRequestRoute と同じ判定にする。特に isV2Native は
@@ -138,6 +141,8 @@ async function makeInit({
   };
 
   const search = urlSyncId ? `?w=${urlSyncId}` : "";
+  const windowEvents = new Map();
+  const timers = [];
   const context = {
     JSON, Math, Date, Promise, Boolean, Number, String, URLSearchParams, Object, Array,
     console: { log() {}, warn() {}, error() {} },
@@ -146,7 +151,7 @@ async function makeInit({
     MAX_TIMED_ANSWER_MS: 60000,
     elements,
     syncState,
-    appState: { words: [] },
+    appState: { words },
     currentQuiz: null,
     activeStepId: "settings",
     localStorage: {
@@ -162,13 +167,13 @@ async function makeInit({
     },
     window: {
       location: { search, href: `https://wordbank.example/${search}` },
-      setTimeout: () => 0,
+      setTimeout: (callback) => { timers.push(callback); return 0; },
       clearTimeout() {},
       setInterval: () => 0,
-      addEventListener() {},
+      addEventListener: (type, handler) => windowEvents.set(type, handler),
     },
     document: { hidden: false, addEventListener() {} },
-    navigator: { clipboard: { writeText: async () => {} } },
+    navigator: { onLine: true, clipboard: { writeText: async () => {} } },
     // --- 判定に効くもの（実際の分岐を作る） ---
     cleanSyncId: (v) => (/^ws_[0-9a-z]{60}$/.test(String(v || "").trim()) ? String(v).trim() : ""),
     syncRequestRoute: route,
@@ -196,14 +201,18 @@ async function makeInit({
     },
     updateSyncKeySecurityWarning: record("updateSyncKeySecurityWarning"),
     rememberSyncIdInUrl: record("rememberSyncIdInUrl"),
-    updateSyncBadge: record("updateSyncBadge"),
+    renderV2RecoveryNotice() {}, maybeShowV2Announce() {}, describeSyncedAt: () => "",
+    renderV2CredentialUi() {}, bumpSyncRequestGen() {}, reserveSyncPush: record("reserveSyncPush"),
     startSyncPolling() {}, stopSyncPolling() {}, stopQuizTimer() {},
-    updateQuizControls() {}, flushPendingSyncPush() {}, flushPendingPrefetchPersist() {}, pullWordsnapState() {},
+    updateQuizControls() {}, flushPendingSyncPush() {}, flushPendingPrefetchPersist() {},
+    pullWordsnapState: record("pullWordsnapState"),
     pushWordsnapState() {}, acceptSyncMergeOffer() {}, hideSyncMergeOffer() {},
     adoptForeignSyncId() {}, generateSyncId: () => GENERATED, issueNewSyncId() {},
     extractSyncIdFromJoinInput: () => "", forcePullReplace() {}, forcePushOverwrite() {},
-    loadRestoreHistory() {}, restoreFromRevision() {}, setActiveStep() {},
+    loadRestoreHistory() {}, restoreFromRevision() {}, setActiveStep: record("setActiveStep"),
     armDangerButton() {}, hadStoredLegacyKeyAtStartup: false,
+    pendingImportV2Credential: null, moveUndoToFirstRoom: record("moveUndoToFirstRoom"),
+    syncShouldCompress: () => false, gzipJsonToBase64: async (text) => `gz:${text.length}`,
     // --- 段階5-3b: V2ネイティブ自動発行 ---
     SYNC_V2_CREDENTIAL_KEY: "wordsnap-sync-credential:v2",
     SYNC_V2_NATIVE_PROVENANCE: "native-default:v1",
@@ -233,12 +242,6 @@ async function makeInit({
         store.delete("wordsnap-sync-credential:v2");
       }
     },
-    activateV2Credential(credential, stateRev) {
-      trace.push(["activateV2Credential", credential.roomId, stateRev]);
-      // 実物は preserveV2NativeProvenance を通すが、それは「既にネイティブなら保つ」
-      // だけなので、渡されたcredentialの provenance をそのまま保存するのと等価。
-      store.set("wordsnap-sync-credential:v2", JSON.stringify({ ...credential, status: "active" }));
-    },
     getActiveV2Credential() {
       if (fallbackThrows) throw new Error("unexpected");
       const raw = store.get("wordsnap-sync-credential:v2");
@@ -246,13 +249,13 @@ async function makeInit({
       return current?.status === "active" ? current : null;
     },
     v2SyncEndpoint: (roomId) => `/api/wordsnap-state?sync=${roomId}`,
-    buildSyncPayloadState: () => ({ words: [] }),
+    buildSyncPayloadState: () => ({ words: context.appState.words }),
     validSyncPutResponse: (data, expected) => data?.ok === true && String(data.syncId || "") === expected,
     readJsonResponse: async (response) => response.body,
     recordVerifiedSync: (target, count) => { trace.push(["recordVerifiedSync", target, count]); },
     trackUsage: (name) => { trace.push(["trackUsage", name]); },
     async v2Fetch(url, options, timeoutMs) {
-      trace.push(["v2Fetch", url, timeoutMs]);
+      trace.push(["v2Fetch", url, timeoutMs, JSON.parse(options.body)]);
       if (credentialAppearsDuringIssue) store.set(SYNC_ID_KEY, LEGACY_B);
       if (v2CredentialAppearsDuringIssue) {
         store.set("wordsnap-sync-credential:v2", JSON.stringify({ roomId: `wr_${"9".repeat(32)}`, secret: SECRET, status: "active" }));
@@ -264,6 +267,11 @@ async function makeInit({
   };
   context.globalThis = context;
   vm.runInNewContext(INIT_SOURCE, context);
+  const activateV2Credential = context.activateV2Credential;
+  context.activateV2Credential = (credential, stateRev) => {
+    trace.push(["activateV2Credential", credential.roomId, stateRev]);
+    return activateV2Credential(credential, stateRev);
+  };
   context.initWordsnapSync();
   // 段階5-3b: 新規ユーザーの確立は非同期。マイクロタスクを流し切ってから観測する。
   for (let i = 0; i < 50; i += 1) await Promise.resolve();
@@ -273,6 +281,9 @@ async function makeInit({
     syncState,
     store,
     context,
+    windowEvents,
+    timers,
+    setClaimBlocked: (blocked) => { claimBlocked = blocked; },
     status: trace.filter((e) => e[0] === "setSyncStatus").map((e) => e[1]),
   };
 }
@@ -458,11 +469,183 @@ test("identityのUI反映は保存も発行も同期も伴わない（何度呼�
 
 // ---- 段階5-3b: V2ネイティブの自動発行 ----
 //
-// 起動経路で走るので、どんな失敗でも必ず legacy へ着地することが最優先。
-// サーバー側フラグ(SYNC_V2_NATIVE_DEFAULT)が立つまでは常に403なので、
-// 本番の現状は「常にlegacyへ倒れる」＝挙動不変。
+// 単語のある端末では、サーバーにV2発行を拒否されても従来方式で同期を始める。
 
 const OK_RESPONSE = { status: 200, body: { ok: true, syncId: ROOM_ID, stateRev: 7 } };
+
+test("空の新規端末は同期先の作成・接続を保留し、バッジから設定を開く", async () => {
+  for (const issueAllowed of [false, true]) {
+    const run = await makeInit({ words: [], issueAllowed, issueResponse: OK_RESPONSE });
+    assert.equal(run.context.startSyncForFirstWord(), undefined);
+    for (const name of ["v2Fetch", "generatePrivateKey", "connectWordsnapSync"]) {
+      assert.ok(!run.names.includes(name), name);
+    }
+    assert.equal(run.store.size, 0);
+    assert.equal(run.syncState.connected, false);
+    assert.ok(run.names.includes("initV2SyncUi"));
+    assert.equal(run.status.at(-1), "単語を追加すると、サーバーへの自動保存が始まります。");
+
+    const { syncBadge, syncBadgeText } = run.context.elements;
+    assert.equal(syncBadgeText.textContent, "単語を追加すると同期");
+    assert.equal(syncBadge.title, "単語を追加すると、サーバーへの自動保存が始まります。タップで同期の設定を開きます。");
+    assert.equal(syncBadge["aria-label"], "同期状態: 単語を追加すると同期。押すと設定を開きます");
+    syncBadge.click();
+    assert.equal(run.trace.at(-1)[0], "setActiveStep");
+    assert.equal(run.trace.at(-1)[1], "settings");
+    assert.equal(run.trace.at(-1)[2].scroll, true);
+  }
+});
+
+test("最初の単語で1回だけ発行し、V2の成否に応じて同期を始める", async () => {
+  const denied = { status: 403, body: { code: "native-default-disabled" } };
+  for (const issueResponse of [OK_RESPONSE, denied]) {
+    const run = await makeInit({ words: [], issueAllowed: true, issueResponse });
+    run.context.appState.words.push({ id: "first-word" });
+    const first = run.context.startSyncForFirstWord();
+    assert.equal(run.context.startSyncForFirstWord(), undefined, "発行中の呼び出しでは再発行しない");
+    await first;
+
+    const requests = run.trace.filter(([name]) => name === "v2Fetch");
+    assert.equal(requests.length, 1);
+    assert.deepEqual(requests[0][3].state.words, [{ id: "first-word" }]);
+    assert.equal(run.trace.filter(([name]) => name === "connectWordsnapSync").length, 1);
+    if (issueResponse === OK_RESPONSE) {
+      assert.equal(run.syncState.connected, true);
+      assert.equal(run.context.syncRequestRoute().expectedSyncId, ROOM_ID);
+      assert.equal(run.store.has(SYNC_ID_KEY), false);
+    } else {
+      assert.equal(run.store.get(SYNC_ID_KEY), GENERATED);
+      assert.equal(run.store.has("wordsnap-sync-credential:v2"), false);
+    }
+  }
+});
+
+test("オフラインと別タブのclaimが解けるまで保留し、オンライン復帰時に発行する", async () => {
+  const run = await makeInit({ words: [], issueAllowed: true, issueResponse: OK_RESPONSE });
+  run.context.appState.words.push({ id: "first-word" });
+  run.context.navigator.onLine = false;
+  assert.equal(run.context.startSyncForFirstWord(), undefined);
+  run.setClaimBlocked(true);
+  run.context.navigator.onLine = true;
+  await run.windowEvents.get("online")();
+  assert.equal(run.store.size, 0);
+  assert.ok(!run.trace.some(([name]) => ["v2Fetch", "generatePrivateKey", "connectWordsnapSync"].includes(name)));
+
+  run.setClaimBlocked(false);
+  await run.windowEvents.get("online")();
+  await new Promise(setImmediate);
+  assert.equal(run.context.syncRequestRoute().expectedSyncId, ROOM_ID);
+  assert.equal(run.trace.filter(([name]) => name === "v2Fetch").length, 1);
+});
+
+test("別タブのclaim・引き継ぎコードの確認・手動の作成や合流の間は待ち、次の保存が無くても終わったあとに始める", async () => {
+  for (const setBlocked of [
+    (run, blocked) => run.setClaimBlocked(blocked),
+    (run, blocked) => { run.context.pendingImportV2Credential = blocked ? { roomId: ROOM_ID } : null; },
+    (run, blocked) => { run.syncState.v2Busy = blocked; },
+  ]) {
+    const run = await makeInit({ words: [], issueAllowed: true, issueResponse: OK_RESPONSE });
+    run.context.appState.words.push({ id: "first-word" });
+    setBlocked(run, true);
+    run.timers.length = 0;
+    assert.equal(run.context.startSyncForFirstWord(), undefined);
+    assert.equal(run.timers.length, 1);
+    assert.ok(!run.names.includes("v2Fetch"));
+    setBlocked(run, false);
+    await run.timers[0]();
+    assert.equal(run.context.syncRequestRoute().expectedSyncId, ROOM_ID);
+    assert.ok(run.trace.some(([name]) => name === "moveUndoToFirstRoom"), "同期先が無いうちの Undo を引き継ぐ");
+  }
+});
+
+test("手動の作成や合流を待つ間に保存した単語は、終わったあとに送る", async () => {
+  const run = await makeInit({ words: [], issueAllowed: true, issueResponse: OK_RESPONSE });
+  run.syncState.v2Busy = true;
+  run.context.appState.words.push({ id: "first-word" });
+  run.context.scheduleSyncPush();
+  run.timers.length = 0;
+  run.context.activateV2Credential({ roomId: ROOM_ID, secret: SECRET, origin: "create" }, 1);
+  assert.ok(!run.trace.some(([name]) => name === "reserveSyncPush"));
+  run.syncState.v2Busy = false;
+  run.timers.at(-1)();
+  assert.equal(run.trace.filter(([name]) => name === "reserveSyncPush").length, 1);
+  assert.ok(!run.trace.some(([name]) => name === "v2Fetch"), "別の部屋は作らない");
+});
+
+test("最初の保存は圧縮して送り、圧縮できなければそのまま送る", async () => {
+  for (const [gzip, expected] of [
+    [async () => "GZ", { stateGz: "GZ", format: "gzip-base64" }],
+    [async () => { throw new Error("gzip failed"); }, { state: { words: [{ id: "first-word" }] } }],
+  ]) {
+    const run = await makeInit({ words: [], issueAllowed: true, issueResponse: OK_RESPONSE });
+    run.context.syncShouldCompress = () => true;
+    run.context.gzipJsonToBase64 = gzip;
+    run.context.appState.words.push({ id: "first-word" });
+    await run.context.startSyncForFirstWord();
+    const [, , , body] = run.trace.find(([name]) => name === "v2Fetch");
+    assert.deepEqual(body, { ...expected, learningSchemaVersion: 1 });
+  }
+});
+
+test("別タブが旧方式から移行した後の最初の単語でも、旧キーを読み込んで接続する", async () => {
+  const run = await makeInit({ words: [], issueAllowed: true, issueResponse: OK_RESPONSE });
+  run.store.set(SYNC_ID_KEY, LEGACY_A);
+  run.context.writeV2Credential({ roomId: ROOM_ID, secret: SECRET, status: "active" });
+  run.context.appState.words.push({ id: "first-word" });
+  await run.context.startSyncForFirstWord();
+  assert.equal(run.syncState.id, LEGACY_A);
+  assert.equal(run.context.syncRequestRoute().expectedSyncId, ROOM_ID);
+  assert.equal(run.trace.filter(([name]) => name === "connectWordsnapSync").length, 1);
+});
+
+test("単語が無くても保存済みの同期先やURLのキーがあれば従来どおり接続する", async () => {
+  for (const [opts, expectedId, legacyId] of [
+    [{ storedSyncId: LEGACY_A }, LEGACY_A, LEGACY_A],
+    [{ v2RoomId: ROOM_ID }, ROOM_ID, undefined],
+    [{ v2RoomId: ROOM_ID, v2Native: false }, ROOM_ID, GENERATED],
+    [{ urlSyncId: LEGACY_B }, LEGACY_B, LEGACY_B],
+  ]) {
+    const run = await makeInit({ words: [], ...opts });
+    assert.ok(run.names.includes("connectWordsnapSync"), JSON.stringify(opts));
+    assert.equal(run.context.syncRequestRoute().expectedSyncId, expectedId);
+    assert.equal(run.store.get(SYNC_ID_KEY), legacyId);
+  }
+});
+
+test("引き継ぎコードの有効化は同期先の無い端末にネイティブ印を付ける", async () => {
+  for (const [storedSyncId, unmarkedV2] of [["", false], [LEGACY_A, false], ["", true]]) {
+    const run = await makeInit({ words: [], storedSyncId });
+    if (unmarkedV2) {
+      run.context.writeV2Credential({ roomId: `wr_${"3".repeat(32)}`, secret: SECRET, status: "active" });
+    }
+    const active = run.context.activateV2Credential({ roomId: ROOM_ID, secret: SECRET, origin: "join" }, 7);
+    const isV2Native = !storedSyncId && !unmarkedV2;
+    assert.equal(active.provenance, isV2Native ? "native-default:v1" : undefined);
+    assert.equal(run.context.syncRequestRoute().isV2Native, isV2Native);
+
+    run.context.elements.syncBadge.click();
+    assert.equal(run.trace.at(-1)[0], "pullWordsnapState");
+    const connections = run.trace.filter(([name]) => name === "connectWordsnapSync").length;
+    run.context.appState.words.push({ id: "first-word" });
+    await run.context.startSyncForFirstWord();
+    assert.equal(run.trace.filter(([name]) => name === "connectWordsnapSync").length, connections);
+    assert.equal(run.store.get(SYNC_ID_KEY), storedSyncId || undefined);
+  }
+});
+
+test("保存の送信予約はリモート反映中を除き、未送信の世代を進めてから保留解除を呼ぶ", async () => {
+  const run = await makeInit({ words: [] });
+  const generations = [];
+  run.context.startSyncForFirstWord = () => generations.push(run.syncState.dirtyGen);
+  run.syncState.applyingRemote = true;
+  run.context.scheduleSyncPush();
+  assert.deepEqual(generations, []);
+  assert.equal(run.syncState.dirtyGen, 0);
+
+  run.syncState.applyingRemote = false;
+  run.context.scheduleSyncPush();
+  assert.deepEqual(generations, [1]);
+});
 
 test("発行に成功したらV2で着地し、legacyキーは作らない", async () => {
   const run = await makeInit({ issueAllowed: true, issueResponse: OK_RESPONSE });
