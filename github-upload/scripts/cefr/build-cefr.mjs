@@ -25,9 +25,9 @@ const SETS = [
   "SAMPLE_TEXT_IELTS",
 ];
 
-function readTerms() {
+function readTerms(sets = SETS) {
   const terms = new Set();
-  for (const name of SETS) {
+  for (const name of sets) {
     const start = HTML.indexOf(`const ${name} = \``);
     if (start < 0) throw new Error(`${name} が見つからない`);
     const open = HTML.indexOf("`", start);
@@ -61,7 +61,9 @@ function levelFromFrequency(f) {
   }
 }
 
-const terms = readTerms();
+// 前の版のサンプルから保存した単語も、通信せずに判定し続けられるよう、取得済みの語は残す。
+const terms = [...new Set([...readTerms(), ...Object.keys(cache)])].sort();
+const jhs = new Set(readTerms(["SAMPLE_TEXT_JHS"]));
 const CONCURRENCY = 6;
 let done = 0;
 
@@ -116,7 +118,9 @@ for (const t of terms) {
     skipped += 1;
     continue;
   }
-  byLevel[levelFromFrequency(f)].push(t);
+  // 書き言葉の頻度では homework や zoo が B2 以上になるので、中学基礎の語は A2 までに収める。
+  const level = levelFromFrequency(f);
+  byLevel[jhs.has(t) && level > "A2" ? "A2" : level].push(t);
 }
 const covered = Object.values(byLevel).reduce((s, a) => s + a.length, 0);
 console.error(

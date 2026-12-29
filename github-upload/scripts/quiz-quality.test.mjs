@@ -994,6 +994,17 @@ test("品詞表の語はすべて英小文字のみ、品詞名も既定の4種�
   assert.deepEqual(badTag, [], `品詞表に不正な品詞名: ${badTag.slice(0, 10).join(" ")}`);
 });
 
+test("確認済みの品詞は、すべて内蔵表に残っている（抜けると空所補充で正解が2つになる）", () => {
+  const reviewed = JSON.parse(readFileSync(new URL("./pos/reviewed-pos.json", import.meta.url), "utf8"));
+  const lost = Object.entries(reviewed).filter(([term, value]) => {
+    const tags = [...q.builtinPosTags(term)];
+    return value.split(" ").filter(Boolean).some((tag) => !tags.includes(tag));
+  });
+  assert.deepEqual(lost, []);
+  // urgent（形容詞）の空所に individual（名詞・形容詞）を誤答として出さない
+  assert.ok([...q.builtinPosTags("individual")].includes("adj"));
+});
+
 test("サンプル単語の過半に品詞が付いている（付かないと空所補充が通常出題に落ちる）", () => {
   const extract = (name) => {
     const start = html.indexOf(`const ${name} = \``);
@@ -1024,6 +1035,7 @@ test("resolvePos は内蔵表の多品詞語について tags も返す", async 
     extractConst("BUILTIN_POS"),
     extractConst("BUILTIN_POS_MULTI_GROUPS"),
     extractConst("BUILTIN_POS_MULTI"),
+    extractConst("BUILTIN_POS_NONE"),
     extractConst("BUILTIN_POS_NOUN_AND_VERB"),
     extractFunction("builtinPosTag"),
     extractFunction("builtinPosTags"),
@@ -1044,6 +1056,18 @@ test("resolvePos は内蔵表の多品詞語について tags も返す", async 
   const single = await sb.__r.resolvePos("poverty"); // 名詞だけの語
   assert.equal(single.tag, "n");
   assert.deepEqual([...(single.tags || [])], ["n"]);
+
+  // 内蔵サンプルの語はすべて、通信せずに判定できる（前置詞などは「品詞なし」）。
+  for (const n of ["SAMPLE_TEXT", "SAMPLE_TEXT_JHS", "SAMPLE_TEXT_EIKEN",
+    "SAMPLE_TEXT_SOUKEI", "SAMPLE_TEXT_TOEIC", "SAMPLE_TEXT_IELTS"]) {
+    const open = html.indexOf("`", html.indexOf(`const ${n} = \``));
+    const missing = [];
+    for (const line of html.slice(open + 1, html.indexOf("`;", open + 1)).split("\n")) {
+      const term = line.slice(0, line.indexOf(" "));
+      if (!(await sb.__r.resolvePos(term))) missing.push(term); // 通信すると上の fetch が投げ、null になる
+    }
+    assert.deepEqual(missing, [], `${n}: 品詞を reviewed-pos.json に足す`);
+  }
 });
 
 // --- 内蔵のCEFR表 -------------------------------------------------------
@@ -1091,7 +1115,7 @@ test("サンプル単語のCEFRは通信せずに判定できる", () => {
   for (const t of terms) if (cefr.peek(t)?.level) covered += 1;
   const ratio = covered / terms.size;
   assert.ok(
-    ratio >= 0.95,
+    ratio === 1,
     `サンプル${terms.size}語のうち通信なしでCEFRが付くのは${covered}語 (${(ratio * 100).toFixed(1)}%)`,
   );
 });
