@@ -258,7 +258,7 @@ test("a corrupt stored row fails closed instead of looking like an empty room", 
   assert.equal(blocked.data.code, "corrupt_state");
   assert.equal(recoverDb.rows.get(LEGACY_SYNC_ID).state, "{broken-json");
 
-  const replacement = { ...sampleState("manual-recovery"), trashPurges: {} };
+  const replacement = { ...sampleState("manual-recovery"), trashPurges: {}, deckDeletions: {} };
   const recovered = await requestApi(recoverDb, { method: "PUT", body: { state: replacement } });
   assert.equal(recovered.response.status, 200,
     "an explicit force write from a current client must remain available for recovery");
@@ -345,7 +345,7 @@ test("legacy v1 PUTs still save to legacy rooms and current PUTs only read revis
     assert.deepEqual((await requestApi(db)).data.state, legacyState);
 
     db.calls.length = 0;
-    const state = { ...sampleState("current"), trashPurges: {} };
+    const state = { ...sampleState("current"), trashPurges: {}, deckDeletions: {} };
     const current = await requestApi(db, { method: "PUT", body: { state, baseRev: baseRev === undefined ? undefined : 5 } });
     assert.equal(current.response.status, 200);
     assert.equal(current.data.stateRev, 6);
@@ -355,7 +355,7 @@ test("legacy v1 PUTs still save to legacy rooms and current PUTs only read revis
 });
 
 test("a legacy PUT cannot overwrite a current save made after the state check", async () => {
-  const state = { ...sampleState("current"), trashPurges: {} };
+  const state = { ...sampleState("current"), trashPurges: {}, deckDeletions: {} };
   const row = { state: JSON.stringify(state), rev: 5, updatedAt: 1235 };
   for (const baseRev of [undefined, 5]) {
     const db = new FakeD1([[LEGACY_SYNC_ID, {
@@ -413,7 +413,7 @@ test("plaintext and gzip PUTs keep the revision, force-write, and conflict contr
   assert.equal(stale.data.stateRev, 2);
   assert.deepEqual(stale.data.state, secondState);
 
-  const forcedState = { ...sampleState("force"), trashPurges: {} };
+  const forcedState = { ...sampleState("force"), trashPurges: {}, deckDeletions: {} };
   const forced = await requestApi(db, { method: "PUT", body: { state: forcedState } });
   assert.equal(forced.response.status, 200);
   assert.equal(forced.data.stateRev, 3);
@@ -671,7 +671,7 @@ test("history INSERT failure is logged only for the force-overwrite path", async
     ], { historyInsertError: true });
     const forced = await requestApi(forceDb, {
       method: "PUT",
-      body: { state: { ...sampleState("force-after"), trashPurges: {} } },
+      body: { state: { ...sampleState("force-after"), trashPurges: {}, deckDeletions: {} } },
     });
     assert.equal(forced.response.status, 200);
     assert.equal(logged.length, 1);
@@ -790,4 +790,53 @@ test("上限テーブルが無くても旧同期の作成は通す（fail-open�
   });
   assert.equal(response.status, 200, "上限を確かめられなくても同期は止めないこと");
   assert.equal(db.rows.has("ws_no_limit_table"), true);
+});
+
+test("1.8.0 以前は、1.9.0 が保存した部屋の deckDeletions を落とす保存だけを断られる", async () => {
+  const v180 = (label) => ({ ...sampleState(label), trashPurges: {} });
+  for (const deckDeletions of [{}, { "deck-9": 1000 }]) {
+    const state = { ...v180("current"), deckDeletions };
+    const row = { state: JSON.stringify(state), rev: 4, updatedAt: 1234 };
+    const db = new FakeD1([[LEGACY_SYNC_ID, { ...row }]]);
+    for (const baseRev of [4, 3, undefined]) {
+      const { response, data } = await requestApi(db, { method: "PUT", body: { baseRev, state: v180("old") } });
+      assert.equal(response.status, 409);
+      assert.equal(data.code, "downgrade_conflict");
+      assert.deepEqual(data.state, state);
+      assert.deepEqual(db.rows.get(LEGACY_SYNC_ID), row);
+    }
+  }
+  // 1.9.0 がまだ保存していない部屋。語をすべて消した保存（historyDaily が 1 つも無い）も今までどおり通す
+  const before = v180("before");
+  before.words[0].historyDaily = {};
+  for (const baseRev of [4, undefined]) {
+    const db = new FakeD1([[LEGACY_SYNC_ID, { state: JSON.stringify(before), rev: 4, updatedAt: 1234 }]]);
+    const { response } = await requestApi(db, { method: "PUT", body: { baseRev, state: { ...v180("x"), words: [] } } });
+    assert.equal(response.status, 200);
+  }
+});
+
+test("1.8.0 の保存は、確認のあとに割り込んだ 1.9.0 の保存を消さない", async () => {
+  const state = { ...sampleState("current"), trashPurges: {}, deckDeletions: {} };
+  const row = { state: JSON.stringify(state), rev: 5, updatedAt: 1235 };
+  for (const baseRev of [undefined, 5]) {
+    const db = new FakeD1([[LEGACY_SYNC_ID, { state: JSON.stringify(sampleState("before")), rev: 4, updatedAt: 1234 }]]);
+    const prepare = db.prepare.bind(db);
+    db.prepare = (sql) => {
+      const statement = prepare(sql);
+      if (!sql.startsWith("SELECT state, rev, updatedAt FROM states")) return statement;
+      const first = statement.first.bind(statement);
+      statement.first = async () => {
+        const snapshot = await first();
+        if (snapshot.rev === 4) db.rows.set(LEGACY_SYNC_ID, { ...row });
+        return snapshot;
+      };
+      return statement;
+    };
+    const { response } = await requestApi(db, {
+      method: "PUT", body: { baseRev, state: { ...sampleState("old"), trashPurges: {} } },
+    });
+    assert.equal(response.status, 409);
+    assert.deepEqual(db.rows.get(LEGACY_SYNC_ID), row);
+  }
 });

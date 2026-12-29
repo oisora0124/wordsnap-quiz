@@ -240,6 +240,7 @@ async function runSuccessfulV2Join(app, transferCode, overrides = {}) {
     recordVerifiedSync: () => {},
     setV2JoinUndoVisible: () => {},
     renderAll: () => {},
+    clearSavedList: () => {},
     renderV2CredentialUi: () => {},
   });
   Object.assign(app.ctx, overrides);

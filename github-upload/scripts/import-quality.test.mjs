@@ -191,16 +191,20 @@ test("候補の保存: 手で直した語も読み取り時と同じ表記に直
 // ============================================================================
 // 5. 候補の保存は端末への保存を確かめてから
 // ============================================================================
-function saveSandbox({ persisted }) {
+function saveSandbox({ persisted, deletions }) {
   const body = extractHandlerBody('elements.saveParsedButton.addEventListener("click", async () => {');
   const pieces = [
     extractFunction("normalizeTerm"),
     extractFunction("normalizeMeaning"),
     extractFunction("validPair"),
     "let __idSeq = 0; function createId() { return `w${++__idSeq}`; }",
+    extractFunction("deletionKeyForWord"),
+    extractFunction("wordAddedMs"),
+    extractFunction("revivedAddedAtIso"),
     "function emptyEnrich() { return {}; }",
     "const window = { Cefr: { peek: () => null } };",
     "let appState = { words: [{ id: 'old', term: 'old', meaning: '古い', deckId: 'd1' }], decks: [{ id: 'd1', name: 'A' }, { id: 'd2', name: 'B' }], activeDeckId: 'd1' };",
+    `appState.deletions = ${JSON.stringify(deletions)};`,
     "let candidates = [{ term: 'apple', meaning: '編集した訳' }, { term: 'bad', meaning: '' }];",
     "let currentQuiz = { answer: { id: 'old' } };",
     "let saveDeckChosenByUser = true;",
@@ -246,6 +250,17 @@ test("候補の保存: 端末に保存できたら候補を消して案内する
   assert.ok(log.some((e) => Array.isArray(e) && e[0] === "prefetch" && e[1] === 1));
   assert.equal(s.busy(), false);
   assert.equal(s.button.disabled, false, "候補が残っているので押せる");
+});
+
+test("候補の保存: 消した語を足し直すとき、先の時刻の削除記録（時計の進んだ端末の語）に負けない追加時刻にする", async () => {
+  const future = Date.now() + 86400000;
+  const s = saveSandbox({ persisted: true, deletions: { "d2 apple": future } });
+  await s.run();
+  assert.ok(Date.parse(s.state().words.at(-1).addedAt) > future);
+  assert.equal(s.state().deletions["d2 apple"], future, "消した語の古い写しを持つ端末のため、記録は残す");
+  const past = saveSandbox({ persisted: true, deletions: { "d2 apple": 1000 } });
+  await past.run();
+  assert.ok(Date.parse(past.state().words.at(-1).addedAt) <= Date.now());
 });
 
 test("候補の保存: 端末に保存できなかったら、追加した語を取り消し、候補を残し、失敗を伝える", async () => {

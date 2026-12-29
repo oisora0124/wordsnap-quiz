@@ -98,6 +98,7 @@ function makeWordRuntime() {
     extractFunction("stateSignature"),
     extractFunction("mergeAppStates"),
     extractFunction("mergeTrashEntries"),
+    extractFunction("absorbSameCard"),
     extractFunction("mergeDeckPlacement"),
     extractFunction("mergeWord"),
     extractFunction("mergeHistoryEntries"),
@@ -105,7 +106,10 @@ function makeWordRuntime() {
     extractFunction("mergeEnrichData"),
     extractFunction("mergeLearningState"),
     extractFunction("minPositiveNumber"),
+    extractFunction("revivedAddedAtIso"),
+    extractFunction("reviveRestoredDecks"),
     "globalThis.__wordRuntime = {" +
+      " reviveRestoredDecks, defaultState," +
       " compactStateForStorage, normalizeHistoryEntries, foldHistoryIntoDaily, normalizeHistoryDaily," +
       " normalizeLearning, normalizeWord, normalizeState, stateSignature," +
       " mergeHistoryEntries, mergeHistoryDaily, mergeLearningState, mergeEnrichData, mergeWord, mergeAppStates," +
@@ -1037,4 +1041,312 @@ test("通算: 日別の古い日が上限で落ちても減らない", () => {
   const big = solved(answers(0, 2500), { correct: 1700, wrong: 800 });
   const merged = runtime.mergeWord(big, solved(answers(3000, 10)));
   assert.ok(merged.stats.correct >= 1700 && merged.stats.wrong >= 800);
+});
+
+// ---- 単語帳の削除の同期・訳の書き換え ----
+const deckState = (decks, words = [], extra = {}) => ({ decks, words, activeDeckId: "all", ...extra });
+const d1 = { id: "d1", name: "単語帳1", updatedAt: 0 };
+const x = { id: "x", name: "消す", updatedAt: 100 };
+const ids = (state) => Array.from(state.decks, (deck) => deck.id);
+
+test("削除した単語帳は、古い状態を持つ端末と合流しても戻らない", () => {
+  const at = Date.now() - 1000;
+  const a = deckState([d1], [word({ deckId: "d1", deckUpdatedAt: at })], { deckDeletions: { x: at } });
+  const b = deckState([d1, x], [word({ deckId: "x" })], { activeDeckId: "x" });
+  for (const [l, r] of [[a, b], [b, a]]) {
+    const merged = runtime.mergeAppStates(l, r);
+    assert.deepEqual(ids(merged), ["d1"]);
+    assert.equal(merged.words.length, 1);
+    assert.equal(merged.words[0].deckId, "d1");
+    assert.equal(merged.activeDeckId, "all");
+    assert.equal(merged.deckDeletions.x, at);
+    assert.notEqual(runtime.stateSignature(merged), runtime.stateSignature(runtime.normalizeState(b)));
+  }
+});
+
+test("語がある・削除より後に改名した・同名の別の単語帳があるときは残して、残した記録は消す", () => {
+  const at = Date.now() - 1000;
+  const a = deckState([d1], [], { deckDeletions: { x: at } });
+  const withWord = runtime.mergeAppStates(a, deckState([d1, x], [word({ id: "new", term: "pear", deckId: "x" })]));
+  assert.deepEqual(ids(withWord), ["d1", "x"]);
+  assert.equal(withWord.deckDeletions.x, undefined);
+  assert.deepEqual(ids(runtime.mergeAppStates(a, deckState([d1, { ...x, updatedAt: at + 1 }]))), ["d1", "x"]);
+  const sameName = { id: "y", name: "消す", updatedAt: at + 1 };
+  const merged = runtime.mergeAppStates(deckState([d1, x]), deckState([d1, sameName], [], { deckDeletions: { x: at } }));
+  assert.equal(merged.decks.length, 2);
+});
+
+test("全部の単語帳が削除されていても1冊残す。__proto__ のIDでも壊れない", () => {
+  const at = Date.now() - 1000;
+  const records = JSON.parse(`{"d1":${at},"x":${at},"__proto__":${at}}`);
+  const merged = runtime.mergeAppStates(deckState([d1], [], { deckDeletions: records }), deckState([x]));
+  assert.deepEqual(ids(merged), ["x"]);
+  assert.equal(merged.deckDeletions.x, undefined);
+  assert.equal(merged.deckDeletions.__proto__, at);
+});
+
+test("戻した単語帳は、他の端末に残る削除記録に負けない", () => {
+  const at = Date.now() - 1000;
+  const restored = runtime.normalizeState(deckState([d1, x]));
+  runtime.reviveRestoredDecks(restored, { x: at, gone: at });
+  assert.equal(restored.deckDeletions.x, undefined);
+  assert.equal(restored.deckDeletions.gone, at);
+  const merged = runtime.mergeAppStates(restored, deckState([d1], [], { deckDeletions: { x: at } }));
+  assert.deepEqual(ids(merged), ["d1", "x"]);
+});
+
+test("直した訳は新しい方が勝ち、成績は変わらない。順番を入れ替えても同じ", () => {
+  const old = word({ meaning: "古い訳" });
+  const edited = word({ meaning: "新しい訳／別の訳", meaningUpdatedAt: 2000 });
+  for (const [l, r] of [[old, edited], [edited, old]]) {
+    const merged = runtime.mergeWord(l, r);
+    assert.equal(merged.meaning, "新しい訳／別の訳");
+    assert.equal(merged.meaningUpdatedAt, 2000);
+    assert.deepEqual(merged.learning, runtime.mergeWord(old, old).learning);
+  }
+  const other = word({ meaning: "同時刻の訳", meaningUpdatedAt: 2000 });
+  assert.equal(runtime.mergeWord(edited, other).meaning, runtime.mergeWord(other, edited).meaning);
+  assert.equal(runtime.mergeWord(old, word({ meaning: "相手" })).meaning, "古い訳");
+  assert.ok(!("meaningUpdatedAt" in runtime.normalizeWord(old)));
+});
+
+test("進んだ時計の端末が直した訳も、受け取ってから直せば訂正が勝つ", () => {
+  const ahead = word({ meaning: "Aの訳", meaningUpdatedAt: Date.now() + 3600000 });
+  const onB = runtime.normalizeWord(ahead);
+  assert.equal(onB.meaningUpdatedAt, ahead.meaningUpdatedAt);
+  // saveWordMeaning の時刻の付け方（前の時刻より後）
+  const fixed = { ...onB, meaning: "Bの訂正", meaningUpdatedAt: Math.max(Date.now(), onB.meaningUpdatedAt + 1) };
+  assert.equal(runtime.mergeWord(ahead, fixed).meaning, "Bの訂正");
+  assert.equal(runtime.mergeWord(fixed, ahead).meaning, "Bの訂正");
+});
+
+test("削除より後に訳を直した語は、古い削除記録を持つ端末と合流しても残る", () => {
+  const at = Date.now();
+  const make = (meaningUpdatedAt) => runtime.normalizeState({
+    decks: [{ id: "d1", name: "A" }],
+    words: [word({ deckId: "d1", progressUpdatedAt: 0, history: [], addedAt: new Date(at - 60000).toISOString(), meaning: "直した訳", ...(meaningUpdatedAt ? { meaningUpdatedAt } : {}) })],
+  });
+  const deleted = () => runtime.normalizeState({
+    decks: [{ id: "d1", name: "A" }],
+    words: [],
+    deletions: { "d1 apple": at - 30000 },
+  });
+  const meanings = (state) => Array.from(state.words, (item) => item.meaning);
+  for (const merge of [(a, b) => runtime.mergeAppStates(a, b), (a, b) => runtime.mergeAppStates(b, a)]) {
+    assert.deepEqual(meanings(merge(make(at - 1000), deleted())), ["直した訳"]);
+    assert.deepEqual(meanings(merge(make(at - 40000), deleted())), [], "直した後の削除は効く");
+    assert.deepEqual(meanings(merge(make(), deleted())), []);
+  }
+});
+
+test("訳を直した端末へ同じ内容が戻っても「変化なし」になる", () => {
+  const edited = runtime.normalizeState(deckState([d1], [word({ deckId: "d1" })]));
+  Object.assign(edited.words[0], { meaning: "直した訳", meaningUpdatedAt: Date.now() }); // 編集は末尾へ足す
+  const returned = JSON.parse(JSON.stringify(runtime.normalizeState(JSON.parse(JSON.stringify(edited)))));
+  const merged = runtime.mergeAppStates(edited, returned);
+  assert.equal(runtime.stateSignature(merged), runtime.stateSignature(edited));
+});
+
+test("訳の保存は空・長すぎる値を受け付けない", () => {
+  const target = word({ meaning: "元の訳" });
+  let value = "";
+  let saved = 0;
+  const error = { textContent: "" };
+  const form = {
+    dataset: { meaningForm: target.id },
+    querySelector: (selector) => (selector === "input" ? { value } : error),
+  };
+  const context = {
+    appState: { words: [target] }, currentQuiz: {}, setStatus() {}, saveState: () => { saved += 1; },
+    elements: { savedList: { querySelector: () => null } },
+  };
+  vm.runInNewContext(`${extractFunction("saveWordMeaning")}; globalThis.save = saveWordMeaning;`, context);
+  for (value of ["", "  ", "／", "あ".repeat(201)]) context.save(form);
+  assert.equal(saved, 0);
+  assert.equal(target.meaning, "元の訳");
+  const learningBefore = JSON.stringify(target.learning);
+  value = "  新しい訳／別の訳 ";
+  context.save(form);
+  assert.equal(target.meaning, "新しい訳／別の訳");
+  assert.ok(target.meaningUpdatedAt > 0);
+  assert.equal(JSON.stringify(target.learning), learningBefore);
+  assert.equal(context.currentQuiz, null);
+  assert.equal(saved, 1);
+});
+
+test("無くなった単語帳のゴミ箱の語は、先頭の単語帳に同じ語があっても合流で消えない", () => {
+  const deletedAt = Date.now() - 1000;
+  const entry = { id: "t", word: word({ id: "gone", deckId: "x" }), deletedAt };
+  const a = deckState([d1], [word({ deckId: "d1" })], { trash: [entry] });
+  const b = deckState([d1], [word({ deckId: "d1" })]);
+  for (const [l, r] of [[a, b], [b, a], [a, a]]) {
+    const merged = runtime.mergeAppStates(l, r);
+    assert.deepEqual(Array.from(merged.trash, (item) => [item.id, item.word.deckId]), [["t", "x"]]);
+    assert.equal(runtime.normalizeState(plain(merged)).trash[0].word.deckId, "x");
+  }
+  const purged = runtime.mergeAppStates(a, { ...b, trashPurges: { "x:apple": deletedAt } });
+  assert.equal(purged.trash.length, 0, "完全削除は届く");
+});
+
+test("送る state は、単語帳を削除したことが無くても deckDeletions を必ず持つ（サーバーが 1.8.0 以前と見分ける）", () => {
+  const old = deckState([d1], [word({ deckId: "d1" })]);
+  assert.ok(!("deckDeletions" in old));
+  for (const appState of [runtime.defaultState(), runtime.normalizeState(old), runtime.normalizeState(null), runtime.mergeAppStates(old, old)]) {
+    const context = { appState, LEARNING_SCHEMA_VERSION: 1 };
+    vm.runInNewContext(`${extractFunction("buildSyncPayloadState")}; globalThis.sent = JSON.stringify({ state: buildSyncPayloadState() });`, context);
+    assert.deepEqual(JSON.parse(context.sent).state.deckDeletions, {});
+  }
+});
+
+// ---- 外れる写し（ゴミ箱・削除に負けた語）にだけある解答を、残る同じカードへ移す ----
+const DAY = 86_400_000;
+const START = Date.now() - 10 * DAY;
+// answersAt は START からの日数。偶数番目を正解にする
+const card = (answersAt, extra = {}) => runtime.normalizeWord({
+  id: "w1", term: "apple", meaning: "元の訳", deckId: "d1", addedAt: new Date(START).toISOString(),
+  progressUpdatedAt: answersAt.length ? START + Math.max(...answersAt) * DAY : 0,
+  stats: { correct: Math.ceil(answersAt.length / 2), wrong: Math.floor(answersAt.length / 2) },
+  history: answersAt.map((at, i) => ({ at: new Date(START + at * DAY).toISOString(), correct: i % 2 === 0 })),
+  learning: answersAt.length
+    ? learning({ srsStage: answersAt.length, srsUpdatedAt: START + Math.max(...answersAt) * DAY })
+    : { status: "new" },
+  ...extra,
+});
+const device = (words, extra) => runtime.normalizeState(deckState([d1], words, extra));
+const deletedDevice = (id, at, copy) => device([], {
+  deletions: { "d1 apple": START + at * DAY },
+  trash: copy ? [{ id, word: copy, deletedAt: START + at * DAY }] : [],
+});
+const answeredAt = (target) => Array.from(target.history, (entry) => (Date.parse(entry.at) - START) / DAY);
+const permutations = (list) => list.length < 2 ? [list]
+  : list.flatMap((item, i) => permutations([...list.slice(0, i), ...list.slice(i + 1)]).map((rest) => [item, ...rest]));
+
+test("削除より後に別の端末で直した（解答した）語へ、ゴミ箱の写しにだけある解答・成績・復習状態を移す", () => {
+  const a = deletedDevice("t1", 5, card([1, 2, 3], { favorite: true, favoriteUpdatedAt: START }));
+  const edited = device([card([], { meaning: "直した訳", meaningUpdatedAt: START + 6 * DAY })]);
+  const answered = device([card([6])]);
+  for (const [b, meaning, days] of [[edited, "直した訳", [1, 2, 3]], [answered, "元の訳", [1, 2, 3, 6]]]) {
+    for (const [l, r] of [[a, b], [b, a]]) {
+      const merged = runtime.mergeAppStates(l, r);
+      assert.equal(merged.words.length, 1);
+      const [live] = merged.words;
+      assert.equal(live.meaning, meaning);
+      assert.deepEqual(answeredAt(live), days);
+      assert.equal(total(live), days.length);
+      assert.equal(live.learning.srsUpdatedAt, START + days.at(-1) * DAY);
+      assert.equal(live.favorite, true);
+      assert.equal(merged.trash.length, 0);
+      for (const again of [a, b, merged]) {
+        for (const state of [runtime.mergeAppStates(merged, again), runtime.mergeAppStates(again, merged)]) {
+          assert.equal(runtime.stateSignature(state), runtime.stateSignature(merged), "合流し直しても変わらない");
+        }
+      }
+    }
+  }
+});
+
+test("古い写しの訳・お気に入り・所属は、残った語の新しいものに勝たない。追加し直した語（別のID）や完全削除した写しは混ぜない", () => {
+  const old = card([1], { meaning: "古い訳", meaningUpdatedAt: START + DAY, favorite: true, favoriteUpdatedAt: START + DAY, deckUpdatedAt: START });
+  const live = card([], {
+    meaning: "新しい訳", meaningUpdatedAt: START + 6 * DAY, favorite: false, favoriteUpdatedAt: START + 6 * DAY, deckUpdatedAt: START + 4 * DAY,
+  });
+  const a = deletedDevice("t1", 5, old);
+  for (const [l, r] of [[a, device([live])], [device([live]), a]]) {
+    const [word] = runtime.mergeAppStates(l, r).words;
+    assert.deepEqual([word.meaning, word.favorite, word.deckId, word.deckUpdatedAt], ["新しい訳", false, "d1", START + 4 * DAY]);
+    assert.deepEqual(answeredAt(word), [1]);
+  }
+  const readded = card([], { id: "w2", addedAt: new Date(START + 6 * DAY).toISOString() });
+  const purged = { ...a, trash: [], trashPurges: { "d1:apple": START + 5 * DAY } };
+  for (const states of [[a, device([readded])], [runtime.mergeAppStates(purged, a), device([live])]]) {
+    for (const [l, r] of [states, [...states].reverse()]) {
+      const merged = runtime.mergeAppStates(l, r);
+      assert.deepEqual(answeredAt(merged.words[0]), []);
+      assert.equal(merged.trash.length, 0);
+    }
+  }
+});
+
+test("ゴミ箱から戻した直後に、削除記録と古い写しを持つ端末と合流しても、戻した語は消えず成績も二重にならない", () => {
+  const copy = card([1, 2, 3]);
+  const b = deletedDevice("t1", 5, copy);
+  const restoredAt = new Date(START + 7 * DAY).toISOString();
+  let a = device([{ ...copy, addedAt: restoredAt }]); // restoreTrashWord: 追加時刻を今にし、手元の記録を消す
+  let server = b;
+  for (let i = 0; i < 3; i += 1) {
+    a = runtime.mergeAppStates(a, server);
+    server = runtime.mergeAppStates(b, a);
+    for (const state of [a, server]) {
+      assert.equal(state.words[0]?.addedAt, restoredAt, "写しの古い追加時刻へ戻すと、次の合流で削除記録に負ける");
+      assert.equal(total(state.words[0]), 3);
+      assert.equal(state.trash.length, 0);
+    }
+  }
+});
+
+test("単語帳を消した後に別の単語帳へ戻した語へ、完全削除の記録で外れる写しの解答を移す", () => {
+  // restoreTrashWord は、元の単語帳が無ければ d1 へ戻して d9 の写しに完全削除の記録を付ける
+  const purges = { "d9:apple": START + 7 * DAY };
+  const b = device([], { trash: [{ id: "t1", word: card([1, 2], { deckId: "d9" }), deletedAt: START + 5 * DAY }] });
+  const live = device([card([1], { addedAt: new Date(START + 7 * DAY).toISOString() })], { trashPurges: purges });
+  const again = device([], { trash: [{ id: "t2", word: card([1]), deletedAt: START + 8 * DAY }], trashPurges: purges });
+  const other = device([card([], { id: "w2", addedAt: new Date(START + 7 * DAY).toISOString() })], { trashPurges: purges });
+  for (const [a, days] of [[live, [1, 2]], [again, [1, 2]], [other, []]]) {
+    for (const [l, r] of [[a, b], [b, a]]) {
+      const merged = runtime.mergeAppStates(l, r);
+      const cards = [...merged.words, ...merged.trash.map((entry) => entry.word)];
+      assert.equal(cards.length, 1);
+      assert.deepEqual(answeredAt(cards[0]), days);
+      assert.equal(total(cards[0]), days.length);
+    }
+  }
+});
+
+test("時計の進んだ端末で解答して消した写しは、中身が同じなら合流で変わらない（送り合いを続けない）", () => {
+  const ahead = Date.now() + DAY / 24;
+  const copy = card([1]);
+  copy.learning = { ...copy.learning, srsUpdatedAt: ahead };
+  const a = deletedDevice("t1", 5, copy);
+  assert.equal(a.trash[0].word.learning.srsUpdatedAt, ahead);
+  assert.equal(runtime.mergeAppStates(a, a).trash[0].word.learning.srsUpdatedAt, ahead);
+});
+
+test("同じカードの削除・編集・未送信の解答がどの順で合流しても、同じ結果になり、解答を失わない", () => {
+  const states = [
+    deletedDevice("t1", 5, card([1, 2])), // 削除した
+    deletedDevice("t2", 5.5, card([1, 3])), // 別に削除した
+    device([card([1, 4])]), // 削除の前の解答をまだ送っていない
+    device([card([1], { meaning: "直した訳", meaningUpdatedAt: START + 6 * DAY })]), // 削除の後に直した
+  ];
+  const results = permutations(states).map((order) => order.reduce((l, r) => runtime.mergeAppStates(l, r)));
+  for (const merged of results) {
+    assert.deepEqual(answeredAt(merged.words[0]), [1, 2, 3, 4]);
+    assert.equal(total(merged.words[0]), 4);
+    assert.equal(merged.words[0].meaning, "直した訳");
+    assert.equal(runtime.stateSignature(merged), runtime.stateSignature(results[0]));
+  }
+  // 残る語が無ければ、ゴミ箱の写しへ集める（戻したときに成績が残る）
+  for (const order of permutations(states.slice(0, 3))) {
+    const merged = order.reduce((l, r) => runtime.mergeAppStates(l, r));
+    assert.equal(merged.words.length, 0);
+    assert.deepEqual(Array.from(merged.trash, (entry) => [entry.id, answeredAt(entry.word)]), [["t2", [1, 2, 3, 4]]]);
+  }
+});
+
+test("中身の違うゴミ箱の写しを持つ端末どうしは、送り合いを続けずにそろう", () => {
+  const make = (days) => deletedDevice("t1", 5, card(days));
+  let server = make([1]);
+  const devices = [make([1, 2]), make([1, 3])];
+  let pushes = 0;
+  for (let round = 0; round < 6; round += 1) {
+    pushes = 0;
+    devices.forEach((local, i) => {
+      devices[i] = runtime.mergeAppStates(local, server);
+      if (runtime.stateSignature(devices[i]) === runtime.stateSignature(server)) return;
+      server = devices[i];
+      pushes += 1;
+    });
+  }
+  assert.equal(pushes, 0);
+  for (const state of [server, ...devices]) assert.deepEqual(answeredAt(state.trash[0].word), [1, 2, 3]);
 });

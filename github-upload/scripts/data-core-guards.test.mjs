@@ -148,6 +148,7 @@ const COMMON = [
   extractFunction("wordAddedMs"),
   extractFunction("wordProgressMs"),
   extractFunction("deletionKeyForWord"),
+  extractFunction("deletionTimeFor"),
   extractFunction("defaultState"),
   extractFunction("normalizeState"),
   extractFunction("revivedAddedAtIso"),
@@ -216,6 +217,8 @@ function undoSandbox() {
     "let undoInFlight = false;",
     "async " + extractFunction("performUndo"),
     extractFunction("reviveRestoredWords"),
+    extractFunction("reviveRestoredDecks"),
+    extractFunction("reviveRestoredMeanings"),
     "async " + extractFunction("performUndoOnce"),
     "globalThis.__u = {" +
       " setState: (s) => { appState = s; }, getState: () => appState," +
@@ -397,7 +400,7 @@ function undoSyncSandbox() {
     "let undoPrevious; let undoClaimToken = null; let undoSuspended = false; let undoInFlight = false; let awaitingFirstWord = false;",
     "let __status = []; let __gen = 0; let __polling = true; let __claims = 0; let __bootstrapped = 0;",
     "function setStatus(m) { __status.push(m); } function setV2Status(m) { __status.push(m); }",
-    "function setV2JoinUndoVisible() {} function renderAll() {} function invalidatePersonalFactorCache() {}",
+    "function setV2JoinUndoVisible() {} function renderAll() {} function clearSavedList() {} function invalidatePersonalFactorCache() {}",
     "function renderV2CredentialUi() {} function applySyncIdentityUi() {} function updateSyncBadge() {}",
     "function setV2Busy(b) { syncState.v2Busy = b; }",
     "function resetConnectedSyncTarget() {}",
@@ -428,6 +431,8 @@ function undoSyncSandbox() {
     ...["prepareUndoSyncSwitch"].filter(has).map((n) => "async " + extractFunction(n)),
     "async " + extractFunction("performUndo"),
     extractFunction("reviveRestoredWords"),
+    extractFunction("reviveRestoredDecks"),
+    extractFunction("reviveRestoredMeanings"),
     "async " + extractFunction("performUndoOnce"),
     "globalThis.__u = {" +
       " setState: (s) => { appState = s; }, getState: () => appState, snapshotState, offerUndo, performUndo, syncState," +
@@ -756,6 +761,7 @@ function moveSandbox(state) {
     "function deckName(id) { return appState.decks.find((d) => d.id === id)?.name || '単語帳'; }",
     extractFunction("deckHasTerm"),
     extractFunction("reviveAgainstDeletion"),
+    extractFunction("reviveRestoredDecks"),
     extractFunction("moveWordToDeck"),
     "globalThis.__m = { appState, selectedIds, deckHasTerm, reviveAgainstDeletion, moveWordToDeck, revivedAddedAtIso, buildDeckIdRemap, canonicalDeckIdMapper, remapDeletionKeyWith, consolidateSameNameDecks, deletionBlocksMove," +
       " status: () => __status, saved: () => __saved };",
@@ -853,13 +859,6 @@ test("墓標の始末: 追加時刻は「今」と「墓標の直後」の遅い
   assert.equal(Date.parse(x.addedAt), future + 1, "墓標より厳密に新しい時刻にする");
   const iso = m.revivedAddedAtIso(9e15); // 壊れた値でも Date が例外を出さず、1年先までに抑える
   assert.ok(Date.parse(iso) <= Date.now() + 366 * 86400000);
-});
-
-test("削除の記録の時刻は「今」のまま（先に進めると、ゴミ箱の保管期限や「削除後に別端末で回答していれば残す」を崩す）", () => {
-  assert.match(extractFunction("recordDeletion"), /const deletedAt = Date\.now\(\);/);
-  assert.doesNotMatch(html, /function deletionStampFor/);
-  assert.match(html, /deletions\[deletionKeyForWord\(word\)\] = deletedAt;/);
-  assert.match(html, /appState\.deletions\[key\] = Math\.max\(Number\(appState\.deletions\[key\] \|\| 0\), deletedAt\);/);
 });
 
 test("単体移動: 移動先に語より新しい墓標があれば止める（そのまま移すと同期で消える）", () => {
@@ -1077,6 +1076,7 @@ function jsonReplaceSandbox(current, imported) {
     // 1.0.121: 置き換えは保存を確かめ（persistAppStateChecked）、ゴミ箱を引き継ぐ（mergeTrashEntries）
     "async function persistAppStateChecked() { appState.trash = sanitizeTrash(appState.trash, Date.now()); __saved += 1; return true; }",
     extractFunction("mergeTrashEntries"),
+    extractFunction("absorbSameCard"),
     "function clearUndo() {}",
     "function renderAll() {}",
     "function offerUndo() { __undo += 1; }",
@@ -1088,6 +1088,8 @@ function jsonReplaceSandbox(current, imported) {
     "function showImportedV2CredentialConfirm() { throw new Error('unexpected'); }",
     "async function connectImportedV2Credential() {}",
     extractFunction("reviveAgainstDeletion"),
+    extractFunction("reviveRestoredDecks"),
+    extractFunction("reviveRestoredMeanings"),
     "let importConfirmBusy = false;",
     `const handler = async () => ${body};`,
     "globalThis.__j = { run: handler, state: () => appState, status: () => __status, saved: () => __saved, undo: () => __undo, hidden: () => __hidden, button: elements.importConfirmButton };",
@@ -1278,14 +1280,16 @@ function trashPurgeSandbox(initial, now = NOW) {
     "const focusTrashActionAfterRemoval = () => {};",
     extractFunction("mergeStreaks"),
     extractFunction("mergeTrashEntries"),
+    extractFunction("absorbSameCard"),
     extractFunction("mergeAppStates"),
     extractFunction("stateSignature"),
     extractFunction("addWordToTrash"),
+    extractFunction("recordDeletion"),
     extractFunction("recordTrashPurges"),
     extractFunction("permanentlyDeleteTrash"),
     extractFunction("emptyTrash"),
     "globalThis.__t = { normalizeState, mergeAppStates, consolidateSameNameDecks, stateSignature," +
-      " addWordToTrash, permanentlyDeleteTrash, emptyTrash, elements, state: () => appState, saved: () => saved };",
+      " addWordToTrash, recordDeletion, permanentlyDeleteTrash, emptyTrash, elements, state: () => appState, saved: () => saved };",
   ];
   const sandbox = { initial, Date: class extends Date { static now() { return now; } } };
   new Script(pieces.join("\n\n"), { filename: "data-core-trash-purge.js" }).runInNewContext(sandbox);
@@ -1375,14 +1379,7 @@ test("時計が5分進んだ端末で完全削除しても2分後の再削除は
   }
 });
 
-test("全データ削除で完全削除の記録を引き継ぎ、同期で古いゴミ箱項目が戻らない", () => {
-  const deck = { id: "d1", name: "A" };
-  const current = {
-    decks: [deck],
-    words: [W("c", "cat", "猫", "d1")],
-    trash: [{ id: "t-dog", word: W("d", "dog", "犬", "d1"), deletedAt: NOW - 500 }],
-    trashPurges: { "d1:bank": NOW - 1000 },
-  };
+function clearAll(current) {
   const body = extractHandlerBody('elements.clearAllButton.addEventListener("click", () => {');
   const pieces = [
     ...COMMON,
@@ -1400,7 +1397,18 @@ test("全データ削除で完全削除の記録を引き継ぎ、同期で古�
   ];
   const sandbox = { initial: current, Date: class extends Date { static now() { return NOW; } } };
   new Script(pieces.join("\n\n"), { filename: "data-core-clear-all.js" }).runInNewContext(sandbox);
-  const saved = sandbox.saved;
+  return sandbox.saved;
+}
+
+test("全データ削除で完全削除の記録を引き継ぎ、同期で古いゴミ箱項目が戻らない", () => {
+  const deck = { id: "d1", name: "A" };
+  const current = {
+    decks: [deck],
+    words: [W("c", "cat", "猫", "d1")],
+    trash: [{ id: "t-dog", word: W("d", "dog", "犬", "d1"), deletedAt: NOW - 500 }],
+    trashPurges: { "d1:bank": NOW - 1000 },
+  };
+  const saved = clearAll(current);
   assert.deepEqual({ ...saved.trashPurges }, current.trashPurges);
   assert.equal(saved.words.length, 0);
   assert.equal(saved.deletions["d1 cat"], NOW);
@@ -1560,6 +1568,10 @@ function restoreSandbox(state) {
     "function deckName(id) { return appState.decks.find((d) => d.id === id)?.name || '単語帳'; }",
     "function focusTrashActionAfterRemoval() {}",
     extractFunction("reviveAgainstDeletion"),
+    extractFunction("reviveRestoredDecks"),
+    extractFunction("canonicalDeckIdMapper"),
+    extractFunction("deckHasTerm"),
+    extractFunction("recordTrashPurges"),
     extractFunction("restoreTrashWord"),
     "globalThis.__t = { run: restoreTrashWord, state: () => appState, status: () => __status, saved: () => __saved };",
   ];
@@ -1584,6 +1596,20 @@ test("削除済みから戻す: 未来の墓標があっても、それより新
   assert.deepEqual(Object.keys(t.state().deletions), []);
   assert.equal(t.state().trash.length, 0);
   assert.equal(t.saved(), 1);
+});
+
+test("削除済みから戻す: 元の単語帳が無くなっていても、元の削除記録（先の時刻）より新しい追加時刻にする", () => {
+  const future = Date.now() + 2 * 60 * 60 * 1000;
+  const t = restoreSandbox({
+    decks: [{ id: "d2", name: "A" }],
+    words: [],
+    deletions: { "d1 apple": future },
+    trash: [{ id: "t1", word: W("a", "apple", "りんご", "d1"), deletedAt: NOW }],
+  });
+  t.run("t1");
+  const [a] = t.state().words;
+  assert.equal(a.deckId, "d2");
+  assert.equal(Date.parse(a.addedAt), future + 1);
 });
 
 test("削除済みから戻す: 手元に墓標が無ければ追加時刻を今にして戻す（例外なし）", () => {
@@ -1656,6 +1682,8 @@ test("JSON読み込み（確定）: 同名で別IDの単語帳は同じ単語帳
     "function showImportedV2CredentialConfirm() { throw new Error('unexpected'); }",
     "async function connectImportedV2Credential() {}",
     extractFunction("reviveAgainstDeletion"),
+    extractFunction("reviveRestoredDecks"),
+    extractFunction("reviveRestoredMeanings"),
     "let importConfirmBusy = false;",
     `const handler = async () => ${body};`,
     "globalThis.__j = { run: handler, state: () => appState };",
@@ -1741,6 +1769,8 @@ test("JSON読み込み（確定）: 置換前の墓標は単語帳IDを読み替
     "function showImportedV2CredentialConfirm() { throw new Error('unexpected'); }",
     "async function connectImportedV2Credential() {}",
     extractFunction("reviveAgainstDeletion"),
+    extractFunction("reviveRestoredDecks"),
+    extractFunction("reviveRestoredMeanings"),
     "let importConfirmBusy = false;",
     `const handler = async () => ${body};`,
     "globalThis.__j = { run: handler, state: () => appState };",
@@ -1837,6 +1867,8 @@ test("JSON読み込み（確定）: 読み込んだ側に同名の単語帳が�
     "function showImportedV2CredentialConfirm() { throw new Error('unexpected'); }",
     "async function connectImportedV2Credential() {}",
     extractFunction("reviveAgainstDeletion"),
+    extractFunction("reviveRestoredDecks"),
+    extractFunction("reviveRestoredMeanings"),
     "let importConfirmBusy = false;",
     `const handler = async () => ${body};`,
     "globalThis.__j = { run: handler, state: () => appState };",
@@ -1935,6 +1967,8 @@ test("JSON読み込み（確定）: 読み込んだデータ自身の墓標が�
     "function showImportedV2CredentialConfirm() { throw new Error('unexpected'); }",
     "async function connectImportedV2Credential() {}",
     extractFunction("reviveAgainstDeletion"),
+    extractFunction("reviveRestoredDecks"),
+    extractFunction("reviveRestoredMeanings"),
     "let importConfirmBusy = false;",
     `const handler = async () => ${body};`,
     "globalThis.__j = { run: handler, state: () => appState };",
@@ -2363,6 +2397,36 @@ test("元に戻す: 復旧の処理中は受け付けない", async () => {
   assert.equal(u.hasUndo(), true, "控えは残す");
 });
 
+// 端末の状態 initial で過去の版 revision を復元し、送った内容と合流の関数を返す
+async function restoreRevision(initial, revision) {
+  const pieces = [
+    ...COMMON,
+    "let appState = initial, sent, currentQuiz = null, confusionIdentityPending = false;",
+    "const elements = {}, selectedIds = new Set(), window = { clearTimeout() {} };",
+    "const syncState = {};",
+    "const syncRequestRoute = () => ({ expectedSyncId: 'room' }), syncServerAvailable = () => true;",
+    "const armDangerButton = () => true, isStaleSyncError = () => false;",
+    "const setSyncBusy = () => {}, setSyncStatus = () => {}, setRestoreHistoryStatus = () => {};",
+    "const bumpSyncRequestGen = () => {}, snapshotState = () => null, offerUndo = () => {}, scheduleSyncPush = () => {};",
+    "const persistAppState = () => {}, renderAll = () => {}, invalidatePersonalFactorCache = () => {}, recordVerifiedSync = () => {};",
+    "const syncRequest = async () => ({ state: revision });",
+    "const syncPutState = async () => { sent = JSON.parse(JSON.stringify(appState)); return { stateRev: 4 }; };",
+    extractFunction("mergeStreaks"),
+    extractFunction("mergeTrashEntries"),
+    extractFunction("absorbSameCard"),
+    extractFunction("mergeAppStates"),
+    extractFunction("reviveRestoredWords"),
+    extractFunction("reviveRestoredDecks"),
+    extractFunction("reviveRestoredMeanings"),
+    "async " + extractFunction("restoreFromRevision"),
+    "globalThis.__t = { restoreFromRevision, mergeAppStates, sent: () => sent };",
+  ];
+  const sandbox = { initial, revision, Date: class extends Date { static now() { return NOW; } } };
+  new Script(pieces.join("\n\n"), { filename: "data-core-restore.js" }).runInNewContext(sandbox);
+  await sandbox.__t.restoreFromRevision(2);
+  return sandbox.__t;
+}
+
 test("過去の版の復元: 戻した単語は、削除記録を持つ別の端末と合流しても消えない", async () => {
   const deleted = NOW - 1000;
   const apple = W("a", "apple", "りんご", "d1", { addedAt: iso(NOW - 100000) });
@@ -2375,30 +2439,203 @@ test("過去の版の復元: 戻した単語は、削除記録を持つ別の端
     deletions: {},
     trash: [],
   };
-  const pieces = [
-    ...COMMON,
-    "let appState = initial, sent, currentQuiz = null;",
-    "const elements = {}, selectedIds = new Set(), window = { clearTimeout() {} };",
-    "const syncState = {};",
-    "const syncRequestRoute = () => ({ expectedSyncId: 'room' }), syncServerAvailable = () => true;",
-    "const armDangerButton = () => true, isStaleSyncError = () => false;",
-    "const setSyncBusy = () => {}, setSyncStatus = () => {}, setRestoreHistoryStatus = () => {};",
-    "const bumpSyncRequestGen = () => {}, snapshotState = () => null, offerUndo = () => {}, scheduleSyncPush = () => {};",
-    "const persistAppState = () => {}, renderAll = () => {}, invalidatePersonalFactorCache = () => {}, recordVerifiedSync = () => {};",
-    "const syncRequest = async () => ({ state: revision });",
-    "const syncPutState = async () => { sent = JSON.parse(JSON.stringify(appState)); return { stateRev: 4 }; };",
-    extractFunction("mergeStreaks"),
-    extractFunction("mergeTrashEntries"),
-    extractFunction("mergeAppStates"),
-    extractFunction("reviveRestoredWords"),
-    "async " + extractFunction("restoreFromRevision"),
-    "globalThis.__t = { restoreFromRevision, mergeAppStates, sent: () => sent };",
-  ];
-  const sandbox = { initial: deviceB, revision, Date: class extends Date { static now() { return NOW; } } };
-  new Script(pieces.join("\n\n"), { filename: "data-core-restore.js" }).runInNewContext(sandbox);
-  await sandbox.__t.restoreFromRevision(2);
+  const t = await restoreRevision(deviceB, revision);
   const terms = (state) => Array.from(state.words, (w) => w.term).sort();
-  const onB = sandbox.__t.mergeAppStates(deviceB, sandbox.__t.sent());
+  const onB = t.mergeAppStates(deviceB, t.sent());
   assert.deepEqual(terms(onB), ["apple", "pear"], "端末Bで消えない");
-  assert.deepEqual(terms(sandbox.__t.mergeAppStates(sandbox.__t.sent(), onB)), ["apple", "pear"], "端末Aへ戻っても消えない");
+  assert.deepEqual(terms(t.mergeAppStates(t.sent(), onB)), ["apple", "pear"], "端末Aへ戻っても消えない");
+});
+
+test("訳を直す前へ戻すと、直した訳を受け取った端末と合流しても戻した訳が残る（過去の版・JSON・元に戻す）", async () => {
+  const at = NOW + 5000; // 進んだ時計で直した訳でも負けない
+  const decks = [{ id: "d1", name: "A", updatedAt: 0 }];
+  const word = (meaning, extra) => W("a", "bank", meaning, "d1", extra);
+  const state = (words, extra) => ({ decks, words, deletions: {}, trash: [], ...extra });
+  const edited = () => state([word("直した訳", { meaningUpdatedAt: at })]);
+  const old = state([word("前の訳")]);
+  const meaningAfterSync = (merge, restored) => {
+    const [forward, back] = [merge(edited(), restored), merge(restored, edited())];
+    assert.equal(forward.words.length, 1);
+    assert.equal(back.words[0].meaning, forward.words[0].meaning, "合流の向きで変わらない");
+    return forward.words[0].meaning;
+  };
+
+  const t = await restoreRevision(edited(), old);
+  assert.equal(meaningAfterSync(t.mergeAppStates, t.sent()), "前の訳", "過去の版");
+
+  // 同名で別IDの単語帳・別の語ID（単語帳＋語で対応）、別の単語帳へ移した語（語IDで対応）、削除済みにある語
+  const otherIds = { ...old, decks: [{ id: "d9", name: "A" }], words: [W("z", "bank", "前の訳", "d9")] };
+  const moved = state([{ ...edited().words[0], deckId: "d2", deckUpdatedAt: NOW }], { decks: [...decks, { id: "d2", name: "B" }] });
+  const trashed = state([], { trash: [{ id: "t", word: edited().words[0], deletedAt: Date.now() }] });
+  for (const [current, revision] of [[edited(), otherIds], [moved, old], [trashed, old]]) {
+    const r = await restoreRevision(current, revision);
+    assert.equal(meaningAfterSync(r.mergeAppStates, r.sent()), "前の訳");
+  }
+
+  const j = jsonReplaceSandbox(edited(), old);
+  await j.run();
+  assert.equal(meaningAfterSync(t.mergeAppStates, j.state()), "前の訳", "JSON");
+
+  const u = undoSandbox();
+  u.setState(old);
+  const snapshot = u.snapshotState();
+  u.setState(edited());
+  u.offerUndo(snapshot);
+  await u.performUndo();
+  assert.equal(meaningAfterSync(t.mergeAppStates, u.getState()), "前の訳", "元に戻す");
+
+  // 同じ語を登録し直してあれば、削除済みに残る古い訳とは比べない（触っていない語に時刻を付けない）
+  const readded = state([word("登録し直した訳")], { trash: [{ id: "t", word: word("前に消した訳", { meaningUpdatedAt: at }), deletedAt: NOW }] });
+  const untouched = await restoreRevision(readded, state([word("登録し直した訳")]));
+  assert.equal("meaningUpdatedAt" in untouched.sent().words[0], false);
+
+  // 訳が同じなら新しい時刻を引き継ぐだけ。どちらにも時刻が無い語には付けない
+  const same = await restoreRevision(edited(), state([word("直した訳")]));
+  assert.equal(same.sent().words[0].meaningUpdatedAt, at);
+  const none = await restoreRevision(state([word("別の訳")]), old);
+  assert.equal("meaningUpdatedAt" in none.sent().words[0], false);
+});
+
+test("削除済みから戻す: 単語帳が無くなった語は、同じ語の無い単語帳へ入れ、他の端末のゴミ箱からも消す", () => {
+  const trash = [{ id: "t1", word: W("a", "apple", "りんご", "gone"), deletedAt: NOW }];
+  const apple = W("b", "apple", "別の訳", "d1");
+  const decks = [{ id: "d1", name: "A" }, { id: "d2", name: "B" }];
+  const t = restoreSandbox({ decks, words: [apple], deletions: {}, trash });
+  t.run("t1");
+  assert.equal(t.state().words.find((w) => w.id === "a")?.deckId, "d2");
+  assert.equal(t.state().trash.length, 0);
+  assert.deepEqual({ ...t.state().trashPurges }, { "gone:apple": NOW });
+  const other = trashPurgeSandbox({ decks, words: [apple], trash });
+  assert.equal(other.mergeAppStates(t.state(), other.state()).trash.length, 0, "古い写しから戻らない");
+
+  // どの単語帳にも同じ語があれば、消さずに知らせる
+  const full = restoreSandbox({ decks: decks.slice(0, 1), words: [apple], deletions: {}, trash });
+  full.run("t1");
+  assert.equal(full.state().trash.length, 1);
+  assert.match(full.status().at(-1), /すでに単語帳「A」にあります/);
+
+  // 単語帳が残っている語は今までどおり（完全削除の記録を付けない）
+  const alive = restoreSandbox({ decks, words: [], deletions: {}, trash: [{ ...trash[0], word: W("a", "apple", "りんご", "d2") }] });
+  alive.run("t1");
+  assert.equal(alive.state().words[0].deckId, "d2");
+  assert.equal(alive.state().trashPurges, undefined);
+});
+
+test("完全削除した語を訳を直す前の版に戻しても、直した訳を持つ端末に負けない。記録の無い語には時刻を付けない", async () => {
+  const decks = [{ id: "d1", name: "A", updatedAt: 0 }];
+  const state = (words, extra) => ({ decks, words, deletions: {}, trash: [], ...extra });
+  const added = { addedAt: iso(NOW - 100000) };
+  const other = state([W("a", "bank", "直した訳", "d1", { ...added, meaningUpdatedAt: NOW - 5000 })]);
+  // 復元する版の単語帳は、同名で別IDの d9
+  const old = { ...state([W("a", "bank", "前の訳", "d9", added), W("p", "pear", "なし", "d9", added)]), decks: [{ id: "d9", name: "A", updatedAt: 0 }] };
+  const at = NOW - 1000;
+  for (const record of [{ deletions: { "d1 bank": at } }, { deletions: { bank: at } }, { trashPurges: { "d1:bank": at } }]) {
+    const t = await restoreRevision(state([], record), old);
+    for (const merged of [t.mergeAppStates(other, t.sent()), t.mergeAppStates(t.sent(), other)]) {
+      assert.equal(merged.words.find((w) => w.term === "bank").meaning, "前の訳", JSON.stringify(record));
+    }
+    assert.equal("meaningUpdatedAt" in t.sent().words.find((w) => w.term === "pear"), false);
+  }
+});
+
+// ---- 時計の進んだ端末で付いた時刻を持つ語の削除 ----
+const DAY = 86400000;
+const deckA = { id: "d1", name: "A", updatedAt: 0 };
+// 個別・一括（recordDeletion）、全消去、JSON の置き換えで apple を消した後の状態
+async function deleteApple(way, current, now) {
+  if (way === "全消去") return clearAll(current);
+  if (way === "JSON") {
+    const j = jsonReplaceSandbox(current, { decks: [deckA], words: [] });
+    await j.run();
+    return j.state();
+  }
+  const t = trashPurgeSandbox(JSON.parse(JSON.stringify(current)), now);
+  t.recordDeletion(t.state().words[0]);
+  t.state().words = [];
+  return t.state();
+}
+
+test("時計の進んだ端末で直した・答えた・足した語も、どの入口で消しても別の端末との合流で復活しない", async () => {
+  const now = Date.now();
+  const future = now + 2 * DAY;
+  const cat = { id: "t-cat", word: W("c", "cat", "猫", "d1"), deletedAt: now - 29 * DAY };
+  for (const ahead of [{ meaningUpdatedAt: future }, { progressUpdatedAt: future }, { addedAt: iso(future) }]) {
+    const apple = W("a", "apple", "りんご", "d1", ahead);
+    for (const way of ["個別", "全消去", "JSON"]) {
+      const deleted = await deleteApple(way, { decks: [deckA], words: [apple], trash: [cat] }, now);
+      const t = trashPurgeSandbox({}, now);
+      const other = { decks: [deckA], words: [apple] };
+      for (const [l, r] of [[deleted, other], [other, deleted]]) {
+        assert.equal(t.mergeAppStates(l, r).words.length, 0, `${way} ${Object.keys(ahead)}`);
+      }
+      assert.ok(deleted.trash.some((entry) => entry.word.term === "cat"), "ほかのゴミ箱の語を期限切れにしない");
+      for (const entry of deleted.trash) assert.ok(entry.deletedAt <= Date.now(), "ゴミ箱の期限は実際に消した時から数える");
+    }
+  }
+});
+
+test("時計の進んだ端末で直した語: 完全削除は別の端末にも届き、削除の後に別の端末で解いた分はゴミ箱に残る", () => {
+  const now = Date.now();
+  const apple = W("a", "apple", "りんご", "d1", { meaningUpdatedAt: now + 2 * DAY });
+  const t = trashPurgeSandbox({ decks: [deckA], words: [apple] }, now);
+  t.recordDeletion(apple);
+  t.state().words = [];
+  const synced = JSON.parse(JSON.stringify(t.state()));
+  const at = now + 60000;
+  const answered = { decks: [deckA], words: [{ ...apple, progressUpdatedAt: at, stats: { correct: 1, wrong: 0 }, history: [{ at: iso(at), correct: true }] }] };
+  for (const [l, r] of [[synced, answered], [answered, synced]]) {
+    const merged = t.mergeAppStates(l, r);
+    assert.deepEqual(Array.from(merged.trash, (entry) => entry.word.stats.correct), [1]);
+  }
+  t.permanentlyDeleteTrash(t.state().trash[0].id, { confirmed: true });
+  const reloaded = t.normalizeState(JSON.parse(JSON.stringify(t.state())));
+  for (const [l, r] of [[reloaded, synced], [synced, reloaded]]) assert.equal(t.mergeAppStates(l, r).trash.length, 0);
+});
+
+test("時計の進んだ端末で直した語: ゴミ箱から戻せば合流しても残り、もう一度消せば消える（時計が1年より先でも、戻した語は残る）", () => {
+  for (const ahead of [2 * DAY, 800 * DAY]) {
+    const now = Date.now();
+    const apple = W("a", "apple", "りんご", "d1", { meaningUpdatedAt: now + ahead });
+    const t = trashPurgeSandbox({ decks: [deckA], words: [apple], activeDeckId: "all" }, now);
+    t.recordDeletion(apple);
+    t.state().words = [];
+    const other = JSON.parse(JSON.stringify(t.state())); // 削除を受け取った端末
+    const r = restoreSandbox(other);
+    r.run(other.trash[0].id);
+    let state = r.state();
+    for (let i = 0; i < 3; i += 1) {
+      state = i % 2 ? t.mergeAppStates(other, state) : t.mergeAppStates(state, other);
+      assert.equal(state.words.length, 1, `${ahead / DAY}日 ${i + 1}回目`);
+    }
+    if (ahead > 365 * DAY) continue;
+    const again = trashPurgeSandbox(JSON.parse(JSON.stringify(state)), now + 1000);
+    again.recordDeletion(again.state().words[0]);
+    again.state().words = [];
+    assert.equal(again.mergeAppStates(again.state(), state).words.length, 0, "戻した語の削除");
+    assert.equal(again.mergeAppStates(again.state(), state).trash.length, 1);
+  }
+});
+
+test("別の単語帳へ移してから完全削除した語を、移す前の版に戻しても、直した訳を持つ端末に負けない", async () => {
+  const decks = [deckA, { id: "d2", name: "B", updatedAt: 0 }];
+  const added = { addedAt: iso(NOW - 100000) };
+  const at = NOW - 1000;
+  for (const term of ["bank", "look up", "time: zone"]) {
+    const old = { decks, words: [W("a", term, "前の訳", "d1", added), W("p", "pear", "なし", "d1", added)], deletions: {}, trash: [] };
+    // 最後は、時計の進んだ端末で直した訳を消したとき（削除の時刻が訳の時刻以上になる）
+    for (const [record, editedAt] of [
+      [{ deletions: { [`d2 ${term}`]: at } }, NOW - 5000],
+      [{ trashPurges: { [`d2:${term}`]: at } }, NOW - 5000],
+      [{ deletions: { [`d2 ${term}`]: NOW + DAY } }, NOW + DAY],
+    ]) {
+      const t = await restoreRevision({ decks, words: [], deletions: {}, trash: [], ...record }, old);
+      for (const deckId of ["d1", "d2"]) { // 移動が届いていない端末・届いた端末
+        const other = { decks, words: [W("a", term, "直した訳", deckId, { ...added, meaningUpdatedAt: editedAt })], deletions: {}, trash: [] };
+        for (const merged of [t.mergeAppStates(other, t.sent()), t.mergeAppStates(t.sent(), other)]) {
+          assert.equal(merged.words.find((w) => w.term === term).meaning, "前の訳", `${JSON.stringify(record)} ${deckId}`);
+        }
+      }
+      assert.equal("meaningUpdatedAt" in t.sent().words.find((w) => w.term === "pear"), false, "記録の無い語には付けない");
+    }
+  }
 });

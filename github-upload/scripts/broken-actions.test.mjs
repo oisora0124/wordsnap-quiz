@@ -300,7 +300,7 @@ test("音の設定を保存できなくても、OFF が実際の音に効き、�
 test("同期先を保存できないときは、同期を始めず、切り替えもせず、今の同期先のまま残す", async () => {
   const said = [];
   const make = (stored) => ({
-    SYNC_ID_KEY: "k", syncState: { id: "ws_a", rev: 3, connected: true, requestGen: 0 },
+    SYNC_ID_KEY: "k", SYNC_SWITCH_KEY: "s", loadedSwitchTarget: "", syncState: { id: "ws_a", rev: 3, connected: true, requestGen: 0 },
     localStorage: { getItem: () => stored, setItem() { throw new Error("quota"); } },
     elements: { syncIdInput: { value: "ws_b" }, syncSwitchWarning: { hidden: true } }, confusionIdentityPending: false,
     syncTargetChangedElsewhere: () => false, syncSwitchWarningFor: () => null, hasUnsentSyncChanges: () => false,
@@ -311,7 +311,7 @@ test("同期先を保存できないときは、同期を始めず、切り替�
     setSyncStatus: (m) => said.push(m),
   });
   const ctx = make("ws_a");
-  run(ctx, fn("saveSetting"), fn("storeSyncId"), fn("blockLegacySwitchWhileV2"), fn("adoptForeignSyncId"), fn("connectWordsnapSync"), fn("startSyncWithEstablishedIdentity"));
+  run(ctx, fn("saveSetting"), fn("storeSyncId"), fn("hasLocalContent"), fn("blockLegacySwitchWhileV2"), fn("readSyncSwitchMark"), fn("adoptForeignSyncId"), fn("connectWordsnapSync"), fn("startSyncWithEstablishedIdentity"));
   assert.equal(ctx.storeSyncId("ws_a"), true, "保存済みなら書き直さない");
   assert.equal(await ctx.adoptForeignSyncId("ws_b"), "pending");
   assert.equal(ctx.elements.syncSwitchWarning.hidden, false, "バナーにも理由を出す");

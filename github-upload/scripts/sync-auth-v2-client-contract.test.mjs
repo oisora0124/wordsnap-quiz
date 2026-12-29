@@ -606,7 +606,7 @@ test("V2ネイティブの起動接続とforeign ?w=承諾は単一identityを�
   );
   assert.match(
     switchSource,
-    /const persisted = await persistAppStateChecked\(\{ sync: false \}\);\s*if \(!persisted\) throw/,
+    /const persisted = await persistAppStateChecked\(\{ sync: false \}\);[\s\S]*?\n      if \(!persisted\) throw/,
     "切替先stateを耐久保存できた場合だけ成功を確定すること",
   );
   assert.match(

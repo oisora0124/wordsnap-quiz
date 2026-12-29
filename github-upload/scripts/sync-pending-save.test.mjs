@@ -149,10 +149,14 @@ function sandbox() {
     consolidateSameNameDecks: (s) => s,
     buildDeckIdRemap: () => (id) => id,
     reviveRestoredWords: () => {},
+    reviveRestoredDecks: () => {},
+    reviveRestoredMeanings: () => {},
     persistAppState: () => {},
     renderV2CredentialUi: () => {},
     applySyncIdentityUi: () => {},
     renderAll: () => {},
+    clearSavedList: () => {},
+    confusionIdentityPending: false,
     // 過去の版の復元が置き換えまで進んだときに使う（復元の途中の中止を確かめるため）
     snapshotState: () => copy(ctx.appState),
     offerUndo: () => {},
@@ -678,12 +682,14 @@ function legacySwitchSandbox(id = LEGACY) {
     "let pendingSyncMergeOffer = null, confusionIdentityPending = false;",
     "let pendingSyncSwitchWarning = null;",
     "let connectedSyncTarget = '', syncTargetHalted = false;",
+    "let loadedSwitchTarget = ''; const SYNC_SWITCH_KEY = 'wordsnap-sync-switching:v1';",
     ...[
-      "saveSetting", "storeSyncId", "adoptForeignSyncId", "blockLegacySwitchWhileV2", "hideSyncMergeOffer", "showSyncMergeOffer",
+      "saveSetting", "storeSyncId", "hasLocalContent", "adoptForeignSyncId", "blockLegacySwitchWhileV2", "hideSyncMergeOffer", "showSyncMergeOffer",
       "connectWordsnapSync", "markSyncedThrough", "personalLinkIsStale", "syncSwitchWarningFor", "hasUnsentSyncChanges",
       "shouldPauseSyncSwitch", "switchNativeV2ToForeignLegacy",
       "showSyncSwitchConfirm", "armDangerButton", "extractSyncIdFromJoinInput",
       "legacySyncEndpoint", "v2SyncEndpoint", "syncRequest", "syncPutState", "buildSyncPayloadState",
+      "readSyncSwitchMark", "clearSyncSwitchMark", "recoverInterruptedSyncSwitch", "personalKeyChangedElsewhere",
       "resetConnectedSyncTarget", "syncTargetChangedElsewhere", "haltSyncForForeignTarget", "syncSendGuardHolds", "syncHeaders",
       "syncStateExceedsLimits", "validSyncGetResponse", "validSyncPutResponse", "staleSyncError", "isStaleSyncError",
       "cleanSyncId", "rememberSyncIdInUrl", "applyEstablishedIdentityToUi", "applyLegacyIdentityToUi",
@@ -1362,4 +1368,510 @@ test("起動時の接続に失敗したあとの取得で、前回からの端�
   await same.pullWordsnapState({ silent: true });
   assert.equal(same.puts.length, 0);
   assert.equal(same.statusMode, "live", "同期済みなら「未同期」を消す");
+});
+
+const MARK = "wordsnap-sync-switching:v1";
+// 読み込み直し後の起動（initWordsnapSync の冒頭と同じ呼び出し）
+function reboot(ctx) {
+  Object.assign(ctx, {
+    hasLocalContent: (state) => state.words.length > 0,
+    identityClaimBlocksDecision: () => false,
+    generatePrivateKey: () => `ws_${"9".repeat(60)}`,
+    removeSyncIdFromUrl() {},
+  });
+  ctx.recoverInterruptedSyncSwitch();
+}
+
+test("切り替え先の読み込み中に読み込み直すと、前のキーに戻して始める（前の単語を新しいキーへ混ぜない）", async () => {
+  const { ctx } = legacySwitchSandbox();
+  ctx.fetch = () => new Promise(() => {});
+  ctx.adoptForeignSyncId(FOREIGN);
+  await settle();
+  assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), FOREIGN);
+  reboot(ctx);
+  assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), LEGACY);
+  assert.equal(ctx.localStorage.getItem(MARK), null);
+});
+
+test("前のキーが無い切り替えの途中で読み込み直すと、端末の単語は新しい専用キーに置く", async () => {
+  const { ctx } = legacySwitchSandbox("");
+  ctx.failGet = () => true;
+  await ctx.adoptForeignSyncId(FOREIGN);
+  await ctx.adoptForeignSyncId(LEGACY); // 読めないまま次へ進んでも、持ち主は引き継ぐ
+  reboot(ctx);
+  assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), `ws_${"9".repeat(60)}`);
+});
+
+test("切り替えが終わる・元へ戻ると印は消え、壊れた印は切り替え先のキーを使わない", async () => {
+  const done = legacySwitchSandbox().ctx;
+  Object.assign(done, {
+    STORAGE_KEY: "state", storageWriteGeneration: 0, idb: { set: async () => true }, showRuntimeStorageWarning() {},
+    sanitizeDeletions: (value) => value, sanitizeTrash: (value) => value, compactStateForStorage: (value) => value,
+  });
+  vm.runInContext(extractFunction("persistAppState"), done);
+  await done.adoptForeignSyncId(FOREIGN);
+  assert.equal(done.localStorage.getItem(MARK), null);
+
+  const back = legacySwitchSandbox().ctx;
+  back.failGet = (key) => key === FOREIGN;
+  await back.adoptForeignSyncId(FOREIGN);
+  assert.equal(back.localStorage.getItem(MARK), null);
+
+  const broken = legacySwitchSandbox().ctx;
+  broken.localStorage.setItem(MARK, "{");
+  reboot(broken);
+  assert.equal(broken.localStorage.getItem(broken.SYNC_ID_KEY), `ws_${"9".repeat(60)}`);
+});
+
+test("切り替え先の内容を保存できないうちは印を残す", async () => {
+  const { ctx } = legacySwitchSandbox();
+  ctx.persistAppState = () => {};
+  await ctx.adoptForeignSyncId(FOREIGN);
+  assert.equal(JSON.parse(ctx.localStorage.getItem(MARK)).from, LEGACY);
+});
+
+test("同期先が別のタブで変わって止まったタブは、端末の保存へ書かない", async () => {
+  const writes = [];
+  const ctx = vm.createContext({
+    syncTargetHalted: true, loadedSwitchTarget: "",
+    localStorage: { setItem: (k) => writes.push(k) },
+    idb: { set: async (k) => writes.push(k) },
+  });
+  vm.runInContext(["persistAppState", "persistAppStateCheckedOnce"].map(extractFunction).join("\n"), ctx);
+  ctx.persistAppState();
+  assert.equal(await ctx.persistAppStateCheckedOnce({}), false);
+  assert.deepEqual(writes, []);
+});
+
+test("切り替え先の読み込み中に別のタブが起動してキーを戻したら、切り替え先の単語を端末に置かない", async () => {
+  const { ctx } = legacySwitchSandbox();
+  const reply = ctx.fetch;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  ctx.fetch = async (...args) => { await gate; return reply(...args); };
+  let halted = 0;
+  ctx.showSyncHaltDialog = () => { halted += 1; };
+  const switching = ctx.adoptForeignSyncId(FOREIGN);
+  await settle();
+  reboot(ctx); // 別のタブの起動処理。このタブのメモリは切り替え先のまま
+  release();
+  assert.equal(await switching, "pending");
+  assert.equal(halted, 1);
+  assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), LEGACY);
+  assert.deepEqual(ctx.appState.words.map((w) => w.term), ["keep"]);
+});
+
+test("別のタブが個人キーを切り替えたら、storage イベントでも保存の直前でも止まって端末に書かない", async () => {
+  for (const viaEvent of [true, false]) {
+    const { ctx } = legacySwitchSandbox();
+    const written = [];
+    let listener;
+    Object.assign(ctx, {
+      STORAGE_KEY: "state", storageWriteGeneration: 0, idb: { set: async () => true }, showRuntimeStorageWarning() {},
+      sanitizeDeletions: (v) => v, sanitizeTrash: (v) => v, compactStateForStorage: (v) => v,
+    });
+    ctx.window.addEventListener = (_, fn) => { listener = fn; };
+    const start = html.indexOf('window.addEventListener("storage"');
+    vm.runInContext([
+      extractFunction("persistAppState"),
+      extractFunction("persistAppStateCheckedOnce"),
+      html.slice(start, html.indexOf("\n});", start) + 4),
+    ].join("\n"), ctx);
+    ctx.localStorage.setItem(ctx.SYNC_ID_KEY, FOREIGN);
+    ctx.localStorage.setItem("state", "B の単語");
+    if (viaEvent) listener({ key: ctx.SYNC_ID_KEY });
+    ctx.persistAppState();
+    assert.equal(await ctx.persistAppStateCheckedOnce({}), false);
+    written.push(ctx.localStorage.getItem("state"));
+    assert.deepEqual(written, ["B の単語"]);
+    assert.equal(vm.runInContext("syncTargetHalted", ctx), true);
+  }
+});
+
+test("新方式から個人リンクへの切り替えは、localStorage に書けた時点で印を消す（IndexedDB を待たない）", async () => {
+  const writes = [];
+  const marks = [];
+  const ctx = vm.createContext({
+    loadedSwitchTarget: "ws_f", STORAGE_KEY: "state", storageWriteGeneration: 0, appState: {},
+    localStorage: { setItem: (k) => writes.push(k) },
+    idb: { set: () => new Promise(() => {}) },
+    window: { setTimeout: () => 0, clearTimeout() {} },
+    sanitizeDeletions: (v) => v, sanitizeTrash: (v) => v, compactStateForStorage: (v) => v,
+    clearSyncSwitchMark: (target) => marks.push(target),
+  });
+  vm.runInContext(extractFunction("persistAppStateCheckedOnce"), ctx);
+  ctx.persistAppStateCheckedOnce({ sync: false });
+  assert.deepEqual(marks, ["ws_f"]);
+  assert.match(extractFunction("switchNativeV2ToForeignLegacy"), /loadedSwitchTarget = foreignId;\s+const persisted/);
+});
+
+test("一覧を作り直しても、入力途中の訳と焦点は残る", () => {
+  const calls = [];
+  const input = (value, defaultValue) => ({
+    value, defaultValue, selectionStart: 1, selectionEnd: 2,
+    closest: (s) => (s === "form" ? { dataset: { meaningForm: "w1" } } : { hidden: false }),
+    focus() { calls.push("focus"); },
+    setSelectionRange: (a, b) => calls.push([a, b]),
+  });
+  let current = input("打ちかけ", "元の訳");
+  const form = {
+    querySelector: () => current,
+    closest: () => ({ querySelector: () => ({ click: () => calls.push("open") }) }),
+  };
+  const ctx = vm.createContext({
+    document: { activeElement: current },
+    elements: { savedList: { querySelectorAll: () => [current], querySelector: () => form } },
+  });
+  vm.runInContext(["rememberMeaningDrafts", "restoreMeaningDrafts"].map(extractFunction).join("\n"), ctx);
+  const drafts = ctx.rememberMeaningDrafts();
+  current = input("届いた訳", "届いた訳");
+  ctx.restoreMeaningDrafts(drafts);
+  assert.equal(current.value, "打ちかけ");
+  assert.deepEqual(calls, ["open", "focus", [1, 2]]);
+  assert.match(extractFunction("renderSavedWords"), /restoreMeaningDrafts\(meaningDrafts\)/);
+});
+
+test("訳の変換中は一覧を作り直さず、終わったら（終わりが届かなくても）一度だけ描く", async () => {
+  const clock = fakeClock();
+  const listeners = {};
+  const input = {};
+  let draws = 0;
+  const ctx = vm.createContext({
+    window: { setTimeout: clock.setTimeout },
+    document: { activeElement: input, addEventListener: (type, fn) => { listeners[type] = fn; } },
+    elements: { savedList: { addEventListener: (type, fn) => { listeners[type] = fn; } } },
+    appState: { words: [{}] }, wordSearchQuery: "", wordSortMode: "added", favoritesOnly: false, libraryCefrLevel: "all",
+    savedListSignature: "", savedListVisibleCount: 0, savedListWindowStart: 0, SAVED_LIST_PAGE_SIZE: 100,
+    activeStepId: "library", dirtyPanels: new Set(),
+    invalidateLibraryMetadataWork() {}, renderSelection() {}, renderTrash() {},
+    visibleSavedWords: () => { draws += 1; return []; },
+  });
+  const from = html.indexOf("\n// 訳の変換が終わった");
+  vm.runInContext([
+    "let composingMeaningInput = null;",
+    ...["renderSavedWords", "renderDirtyActivePanel", "renderStepPanel"].map(extractFunction),
+    from < 0 ? "" : html.slice(from, html.indexOf("\n\n", from)),
+  ].join("\n"), ctx);
+  const start = () => { ctx.document.activeElement = input; listeners.compositionstart?.({ target: input }); };
+  const expectDrawnOnce = async (message) => { await clock.advance(1000); assert.equal(draws, 1, message); draws = 0; };
+
+  for (const end of ["compositionend", "focusout", "visibilitychange"]) {
+    start();
+    ctx.renderSavedWords();
+    ctx.renderSavedWords();
+    await clock.advance(5000);
+    assert.equal(draws, 0, "変換中は作り直さない");
+    listeners[end]({ target: input });
+    await expectDrawnOnce(end);
+  }
+
+  // 確定してすぐ次の変換を始めたら、その変換が終わるまで待つ
+  start();
+  ctx.renderSavedWords();
+  listeners.compositionend();
+  start();
+  await clock.advance(1000);
+  assert.equal(draws, 0);
+  listeners.compositionend();
+  await expectDrawnOnce("続けた変換の後");
+
+  // 欄が焦点を失っていれば、終わりの知らせが何も無くても描く
+  start();
+  ctx.document.activeElement = {};
+  ctx.renderSavedWords();
+  await expectDrawnOnce("焦点なし");
+
+  // 別の画面にいる間は描かず、戻ったときに描く
+  start();
+  ctx.renderSavedWords();
+  ctx.activeStepId = "candidates";
+  listeners.focusout();
+  await clock.advance(1000);
+  assert.equal(draws, 0);
+  ctx.activeStepId = "library";
+  ctx.renderDirtyActivePanel();
+  await expectDrawnOnce("画面に戻ったとき");
+  assert.match(extractFunction("saveWordMeaning"), /composingMeaningInput = null;[\s\S]*saveState\(\);/, "保存の描画は止めない");
+});
+
+// 同期先は無いが、ゴミ箱に単語がある端末で B に参加し、最初の GET が失敗した直後
+async function failedJoin(words = []) {
+  const box = legacySwitchSandbox("");
+  const { ctx } = box;
+  ctx.appState.words = words;
+  ctx.appState.trash = [{ id: "t" }];
+  Object.assign(ctx, {
+    STORAGE_KEY: "state", storageWriteGeneration: 0, idb: { set: async () => !ctx.saveFails }, showRuntimeStorageWarning() {},
+    sanitizeDeletions: (v) => v, sanitizeTrash: (v) => v, compactStateForStorage: (v) => v,
+    remoteStatePromotionDone: true, pruneSelection() {}, scopedWords: () => ctx.appState.words, renderV2RecoveryNotice() {},
+  });
+  const { setItem } = ctx.localStorage;
+  ctx.localStorage.setItem = (k, v) => {
+    if (ctx.saveFails && k === "state") throw new Error("quota");
+    setItem(k, v);
+  };
+  vm.runInContext(["persistAppState", "applyMergedRemoteState", "recordVerifiedSync"].map(extractFunction).join("\n"), ctx);
+  ctx.failGet = () => true;
+  await ctx.adoptForeignSyncId(FOREIGN);
+  ctx.failGet = null;
+  assert.ok(ctx.localStorage.getItem(MARK));
+  return box;
+}
+
+test("参加の最初の取得に失敗しても、後の同期で内容を保存できたら、読み込み直しても参加先から外れない", async () => {
+  for (const how of ["pullWordsnapState", "connectWordsnapSync"]) {
+    for (const words of [[], [{ term: "foreign" }]]) { // 取り込んで変わる場合と、変化が無い場合
+      const { ctx } = await failedJoin(words);
+      await ctx[how]();
+      await settle();
+      assert.equal(ctx.localStorage.getItem(MARK), null, how);
+      assert.deepEqual(JSON.parse(ctx.localStorage.getItem("state")).words, [{ term: "foreign" }]);
+      reboot(ctx);
+      assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), FOREIGN);
+    }
+  }
+});
+
+test("何も無い端末で参加の最初の取得に失敗し、単語を足してから読み込み直しても、参加先から外れない", async () => {
+  const { ctx } = legacySwitchSandbox("");
+  ctx.appState.words = [];
+  ctx.failGet = () => true;
+  await ctx.adoptForeignSyncId(FOREIGN);
+  assert.equal(ctx.localStorage.getItem(MARK), null, "混ざるものが無いので印を残さない");
+  ctx.appState.words = [{ term: "added-after-join" }];
+  reboot(ctx);
+  assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), FOREIGN);
+});
+
+test("後の同期の内容を端末に保存できないうちは印を残し、保存できた同期で消す", async () => {
+  const { ctx } = await failedJoin();
+  ctx.saveFails = true;
+  await ctx.pullWordsnapState();
+  await ctx.pullWordsnapState(); // 2回目はメモリの内容に変化が無い
+  await settle();
+  assert.ok(ctx.localStorage.getItem(MARK));
+  ctx.saveFails = false;
+  await ctx.pullWordsnapState();
+  await settle();
+  assert.equal(ctx.localStorage.getItem(MARK), null);
+});
+
+test("別の部屋（引き継ぎコード）の内容を合流しても、参加先の印は消さない", async () => {
+  const { ctx } = await failedJoin();
+  ctx.applyMergedRemoteState({ words: [{ term: "other-room" }] }, { sync: false });
+  await settle();
+  assert.ok(ctx.localStorage.getItem(MARK));
+});
+
+for (const viaEvent of [true, false]) {
+  test(`新しいキーの送信を待つ間に別のタブが同期先を変えたら、元のキーを書き戻さない（${viaEvent ? "storage イベントあり" : "イベント前"}）`, async () => {
+    const { ctx, requests } = legacySwitchSandbox();
+    vm.runInContext(extractFunction("issueNewSyncId"), ctx);
+    Object.assign(ctx, { generateSyncId: () => "new-key-0000000000000000000000", updateSyncBadge() {} });
+    let polls = 0;
+    ctx.startSyncPolling = () => { polls += 1; };
+    ctx.fetch = async (_, { method }) => {
+      requests.push([method]);
+      ctx.localStorage.setItem(ctx.SYNC_ID_KEY, FOREIGN);
+      if (viaEvent) ctx.haltSyncForForeignTarget();
+      throw new Error("offline");
+    };
+    await ctx.issueNewSyncId();
+    assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), FOREIGN);
+    assert.deepEqual(requests, [["PUT"]], "元のキーへつなぎ直さない");
+    assert.equal(polls, 0);
+    assert.match(ctx.status, /同期先が別のタブで変わりました/);
+  });
+}
+
+test("新しいキーの送信を待つ間にこのタブで別のキーへ切り替えたら、発行の後始末で巻き戻さない", async () => {
+  const { ctx } = legacySwitchSandbox();
+  vm.runInContext(extractFunction("issueNewSyncId"), ctx);
+  Object.assign(ctx, { generateSyncId: () => "new-key-0000000000000000000000", updateSyncBadge() {} });
+  ctx.pushWordsnapState = async () => {
+    ctx.bumpSyncRequestGen();
+    ctx.syncState.id = FOREIGN;
+    ctx.syncState.connected = false;
+    ctx.localStorage.setItem(ctx.SYNC_ID_KEY, FOREIGN);
+  };
+  await ctx.issueNewSyncId();
+  assert.equal(ctx.syncState.id, FOREIGN);
+  assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), FOREIGN);
+});
+
+for (const v2 of [false, true]) {
+  test(`新方式から個人リンクへの切り替えの保存を待つ間に、別のタブが${v2 ? "引き継ぎコード" : "個人キー"}を変えたら元へ戻さない`, async () => {
+    const { ctx } = legacySwitchSandbox("");
+    let active = { roomId: ROOM };
+    const written = [];
+    Object.assign(ctx, {
+      getActiveV2Credential: () => active, hasV2NativeProvenance: () => true, setV2Status() {},
+      acquireIdentityClaim: async () => "claim", releaseIdentityClaim() {},
+      loadForeignLegacyStateForNativeSwitch: async () => ({ state: { words: [], decks: [] }, stateRev: 3 }),
+      retireNativeV2Credential: async () => { active = null; return true; },
+      writeV2Credential: (credential) => written.push(credential),
+      persistAppStateChecked: async () => {
+        if (v2) active = { roomId: ROOM_B };
+        else ctx.localStorage.setItem(ctx.SYNC_ID_KEY, "another-legacy-key");
+        return false;
+      },
+      idb: { set: async () => true },
+    });
+    assert.equal(await ctx.switchNativeV2ToForeignLegacy(FOREIGN, ROOM), false);
+    assert.deepEqual(written, []);
+    assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), v2 ? FOREIGN : "another-legacy-key");
+    assert.equal(vm.runInContext("syncTargetHalted", ctx), true);
+  });
+}
+
+test("新方式の資格情報を外すのを待つ間に別のタブが別の部屋へ切り替えたら、その資格情報を消さず、控えも戻す", async () => {
+  const { ctx } = legacySwitchSandbox("");
+  let active = { roomId: ROOM };
+  const removed = [];
+  const backups = [];
+  const { removeItem } = ctx.localStorage;
+  ctx.localStorage.removeItem = (k) => { removed.push(k); removeItem(k); };
+  Object.assign(ctx, {
+    getActiveV2Credential: () => active, hasV2NativeProvenance: () => true, setV2Status() {},
+    syncRequestRoute: () => ({ isV2: true, isV2Native: true, roomId: active.roomId, expectedSyncId: active.roomId, legacyId: "" }),
+    acquireIdentityClaim: async () => "claim", releaseIdentityClaim() {},
+    loadForeignLegacyStateForNativeSwitch: async () => ({ state: { words: [], decks: [] }, stateRev: 3 }),
+    readV2Credential: () => active, backupActiveV2Credential: (credential) => backups.push(credential.roomId),
+    idb: { delete: async () => { active = { roomId: ROOM_B }; return true; }, get: async () => null, set: async (_, v) => backups.push(v) },
+  });
+  vm.runInContext(extractFunction("retireNativeV2Credential"), ctx);
+  assert.equal(await ctx.switchNativeV2ToForeignLegacy(FOREIGN, ROOM), false);
+  assert.equal(removed.includes(ctx.SYNC_V2_CREDENTIAL_KEY), false);
+  assert.deepEqual(backups, [ROOM_B]);
+  assert.equal(vm.runInContext("syncTargetHalted", ctx), true);
+});
+
+test("端末に保存できないまま送信だけ成功しても切り替えの印を残し、保存できた送信で消す", async () => {
+  const { ctx, requests } = await failedJoin([{ term: "foreign" }]);
+  requests.length = 0;
+  ctx.saveFails = true;
+  await ctx.pushWordsnapState({ force: true });
+  await ctx.clock.advance(60000);
+  assert.ok(ctx.localStorage.getItem(MARK));
+  assert.equal(requests.length, 1, "保存の確認から送信を予約しない");
+  ctx.saveFails = false;
+  await ctx.pushWordsnapState({ force: true });
+  await ctx.clock.advance(60000);
+  assert.equal(ctx.localStorage.getItem(MARK), null);
+  assert.deepEqual(JSON.parse(ctx.localStorage.getItem("state")).words, [{ term: "foreign" }]);
+  assert.equal(requests.length, 2);
+});
+
+test("古い版として保存を断られ続けても、端末の変更は残り、再送は数回で止まる", async () => {
+  const { ctx, requests } = legacySwitchSandbox();
+  ctx.appState.words.push({ term: "only-here" });
+  const reply = ctx.fetch;
+  ctx.fetch = async (endpoint, options) => {
+    if (options.method !== "PUT") return reply(endpoint, options);
+    requests.push(["PUT"]);
+    return { ok: false, status: 409, json: async () => ({
+      error: "アプリが古いため保存できません。", code: "downgrade_conflict", syncId: LEGACY, stateRev: 9,
+      state: { words: [{ term: "keep" }], decks: [], deckDeletions: {} },
+    }) };
+  };
+  ctx.scheduleSyncPush();
+  await ctx.clock.advance(600000);
+  assert.equal(requests.length, 6);
+  assert.equal(ctx.clock.pending.size, 0);
+  assert.deepEqual(ctx.appState.words.map((w) => w.term), ["keep", "only-here"]);
+  assert.match(ctx.status, /アプリが古いため/);
+});
+
+// 変換中の訳の欄が 1 つある一覧。描き直しは本物の renderSavedWords が決める（描くと欄は作り直される）
+function composingMeaningSandbox(id) {
+  const box = legacySwitchSandbox(id);
+  const { ctx } = box;
+  const input = {
+    value: "打ちかけ", defaultValue: "元の訳",
+    closest: (s) => (s === "form" ? { dataset: { meaningForm: "w1" } } : { hidden: false }),
+  };
+  ctx.inputs = [input];
+  ctx.document.activeElement = input;
+  ctx.elements.savedList = {
+    set innerHTML(_) { ctx.inputs = []; }, set textContent(_) { ctx.inputs = []; },
+    querySelectorAll: () => ctx.inputs, contains: (el) => ctx.inputs.includes(el), setAttribute() {},
+    focus() { ctx.document.activeElement = this; },
+  };
+  Object.assign(ctx, {
+    wordSearchQuery: "", wordSortMode: "added", favoritesOnly: false, libraryCefrLevel: "all",
+    savedListSignature: "", savedListVisibleCount: 0, savedListWindowStart: 0, SAVED_LIST_PAGE_SIZE: 100, dirtyPanels: new Set(),
+    invalidateLibraryMetadataWork() {}, renderSelection() {}, visibleSavedWords: () => [],
+    generateSyncId: () => "new-key-0000000000000000000000", updateSyncBadge() {},
+    renderAll: () => ctx.renderSavedWords(),
+  });
+  vm.runInContext([
+    "let composingMeaningInput = document.activeElement; const SAVED_ROW_FOCUS_ATTRS = [];",
+    ...["renderSavedWords", "rememberMeaningDrafts", "rememberSavedListFocus", "restoreSavedListFocus", "clearSavedList", "issueNewSyncId"].map(extractFunction),
+  ].join("\n"), ctx);
+  return box;
+}
+
+test("訳の変換中でも、別の同期先の内容に入れ替わったら、前の部屋の入力欄を残さない（保存を待つ間も）", async () => {
+  const adopt = composingMeaningSandbox();
+  await adopt.ctx.adoptForeignSyncId(FOREIGN);
+  assert.deepEqual(adopt.ctx.appState.words, [{ term: "foreign" }]);
+  assert.equal(adopt.ctx.inputs.length, 0);
+  assert.equal(adopt.ctx.document.activeElement, adopt.ctx.elements.savedList, "焦点は一覧に残す");
+
+  const { ctx } = composingMeaningSandbox("");
+  let active = { roomId: ROOM };
+  let leftWhileSaving;
+  Object.assign(ctx, {
+    getActiveV2Credential: () => active, hasV2NativeProvenance: () => true, setV2Status() {},
+    acquireIdentityClaim: async () => "claim", releaseIdentityClaim() {},
+    loadForeignLegacyStateForNativeSwitch: async () => ({ state: { words: [{ term: "foreign" }], decks: [] }, stateRev: 3 }),
+    retireNativeV2Credential: async () => { active = null; return true; },
+    persistAppStateChecked: async () => { leftWhileSaving = ctx.inputs.length; return true; },
+  });
+  assert.equal(await ctx.switchNativeV2ToForeignLegacy(FOREIGN, ROOM), true);
+  assert.equal(leftWhileSaving, 0);
+  assert.equal(ctx.inputs.length, 0);
+});
+
+test("切り替え先を読み込めずに元へ戻ったとき・同じ内容のまま新しいキーを発行したときは、入力途中の訳を残す", async () => {
+  const failed = composingMeaningSandbox();
+  failed.ctx.failGet = (key) => key === FOREIGN;
+  await failed.ctx.adoptForeignSyncId(FOREIGN);
+  assert.equal(failed.ctx.rememberMeaningDrafts()[0]?.value, "打ちかけ");
+
+  const { ctx } = composingMeaningSandbox();
+  await ctx.issueNewSyncId();
+  assert.equal(ctx.syncRequestRoute().expectedSyncId, "new-key-0000000000000000000000");
+  ctx.renderAll();
+  assert.equal(ctx.inputs.length, 1, "変換中の欄は作り直さない");
+  assert.equal(ctx.rememberMeaningDrafts()[0]?.value, "打ちかけ", "変換の後の描き直しにも持ち越す");
+});
+
+test("別の部屋の内容に入れ替える所は、すべて入れ替えの直前に一覧の入力欄を捨てる", () => {
+  for (const [name, replace] of [
+    ["adoptV2Room", "appState = normalizeState(adopted.state"],
+    ["adoptForeignSyncId", "appState = normalizeState(remote.state"],
+    ["switchNativeV2ToForeignLegacy", "appState = normalizeState(remote.state"],
+    ["restoreImportedV2Room", "appState = merged;"],
+    ["performUndoOnce", "appState = restored;"],
+    // 保存に失敗して元の部屋へ戻すとき
+    ["performUndoOnce", "appState = before;"],
+    ["restoreNativeV2AfterFailedLegacySwitch", "appState = normalizeState(previousSnapshot"],
+    // 切り替え先を読み込めなかった後は、画面の語がまだ前の部屋のもの
+    ["forcePullReplace", "appState = normalizeState(remote.state"],
+    ["restoreFromRevision", "appState = restored;"],
+  ]) {
+    const source = extractFunction(name);
+    const before = source.slice(0, source.indexOf(replace)).trimEnd().split("\n").at(-1);
+    assert.match(before, /^\s*(if \((switching|replaced|confusionIdentityPending)\) )?clearSavedList\(\);/, name);
+  }
+});
+
+test("もう残っていない版を戻そうとしたら、日本語で知らせる", async () => {
+  const ctx = sandbox();
+  ctx.syncRequest = async () => {
+    throw Object.assign(new Error("revision not found"), { status: 404, data: { code: "no_such_revision" } });
+  };
+  await ctx.restoreFromRevision(2);
+  assert.equal(ctx.status, "この版はもう残っていません。履歴を読み込み直してください。");
 });

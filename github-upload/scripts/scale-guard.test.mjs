@@ -85,7 +85,7 @@ function makeRuntime() {
       "sanitizeDeletions", "trashKeyForWord", "sanitizeTrash", "sanitizeTrashPurges", "mergeTrashPurges",
       "wordAddedMs", "wordProgressMs",
       "deletionKeyForWord", "defaultState", "normalizeState", "stateSignature", "mergeAppStates",
-      "mergeTrashEntries", "mergeDeckPlacement", "mergeWord", "mergeHistoryEntries", "mergeHistoryDaily", "mergeEnrichData",
+      "mergeTrashEntries", "absorbSameCard", "mergeDeckPlacement", "mergeWord", "mergeHistoryEntries", "mergeHistoryDaily", "mergeEnrichData",
       "mergeLearningState", "minPositiveNumber",
     ].map(extractFunction),
     "globalThis.__rt = { normalizeState, stateSignature, mergeAppStates };",
