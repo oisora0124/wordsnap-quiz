@@ -2627,6 +2627,10 @@ html::view-transition {
   border: 1px solid var(--line);
 }
 
+.save-notice[data-state="info"] {
+  border-color: var(--line);
+}
+
 .save-notice[data-state="error"],
 .other-tab-notice {
   border-color: color-mix(in srgb, var(--danger) 55%, var(--line));
@@ -5031,6 +5035,13 @@ body.quiz-active .v2-backup-strip {
   gap: 8px;
 }
 
+#contextConsentNote,
+#quizRangeConsentNote {
+  flex-basis: 100%;
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
 @media (max-width: 480px) {
   .quiz-mode-row {
     display: grid;
@@ -6341,7 +6352,7 @@ body.tutorial-open {
         <div class="hero-side">
           <div class="hero-controls">
             <button id="streakBadge" class="streak-badge" type="button" title="連続学習 0日" aria-label="連続学習 0日" aria-controls="streakPanel" aria-expanded="false">
-              <span aria-hidden="true">🔥</span><span id="streakBadgeCount">0</span>
+              <span aria-hidden="true">🔥</span><span id="streakBadgeCount">0</span><span>日</span>
             </button>
             <button id="syncBadge" class="sync-badge" type="button" data-state="idle" title="タップで今すぐ同期">
               <span class="sync-badge-dot" aria-hidden="true"></span>
@@ -6739,7 +6750,7 @@ accurate 正確な"
             <span id="quizLearningProgress" class="pill subtle">習得済み 0 / 復習中 0 / 未着手 0</span>
             <span id="quizProgress" class="pill subtle" hidden></span>
             <span id="quizDailyGoal" class="pill subtle" hidden></span>
-            <span id="accuracy" class="pill" title="選んでいる単語帳の、これまでの全解答から計算した正答率">正答率（累計） 0%</span>
+            <span id="accuracy" class="pill" title="選んでいる単語帳の、これまでの全解答から計算した正答率">正答率（累計） —</span>
           </div>
         </div>
         <div id="quizProgressTrack" class="quiz-progress-track" hidden aria-hidden="true">
@@ -6798,6 +6809,7 @@ accurate 正確な"
                 </label>
                 <button id="quizRangeStartButton" type="button" title="上で選んだ単語帳・範囲の単語を1周だけ出題します（習得済みも含む）">この設定で出題</button>
                 <span id="quizDeckCount" class="quiz-setup-count"></span>
+                <p id="quizRangeConsentNote" class="settings-desc" role="status"></p>
               </div>
               <div id="quizRangeRow" class="quiz-range-row" hidden>
                 <span class="quiz-range-label">番号</span>
@@ -6836,6 +6848,7 @@ accurate 正確な"
               <button id="easyQuizButton" class="secondary" type="button" title="まだ解いていない単語を、CEFR推定でやさしい順（A1→C2、未判定は最後）に出題します。復習の予定には影響しません。">やさしい順で解く（0語）</button>
               <button id="contextQuizButton" class="secondary" type="button" title="例文の空所に入る英単語を4択から選ぶ問題。例文と選択肢はその場で自動生成します（設定で作り方を変更・停止できます）">例文で解く（0語）</button>
               <button id="startFlashcardButton" class="secondary" type="button" title="選んだ単語帳・範囲を、英単語→意味のカードで1周します">フラッシュカード（0語）</button>
+              <p id="contextConsentNote" class="settings-desc" role="status"></p>
             </div>
           </details>
         </div>
@@ -6843,7 +6856,7 @@ accurate 正確な"
         <div id="quizCard" class="quiz-card">
           <p class="quiz-label">出題単語</p>
           <div class="quiz-word-row">
-            <h3 id="quizWord">クイズを始めましょう</h3>
+            <h3 id="quizWord" tabindex="-1">クイズを始めましょう</h3>
             <button id="quizSpeakButton" class="quiz-speak" type="button" aria-label="出題単語の発音を聞く" title="発音を聞く" hidden>🔊</button>
           </div>
           <div id="flashcardStage" class="flashcard-stage" hidden>
@@ -6851,7 +6864,7 @@ accurate 正確な"
               <button id="flashcardFlipButton" class="flashcard-flip" type="button" aria-describedby="flashcardHint">
                 <span id="flashcardTerm" class="flashcard-term"></span>
                 <span id="flashcardMeaning" class="flashcard-meaning" hidden></span>
-                <span id="flashcardHint" class="flashcard-hint">タップまたはスペースキーで意味を表示</span>
+                <span id="flashcardHint" class="flashcard-hint">タップで意味を表示</span>
               </button>
               <button id="flashcardSpeakButton" class="flashcard-speak" type="button" aria-label="単語の発音を聞く" title="発音を聞く">🔊</button>
             </div>
@@ -6874,6 +6887,7 @@ accurate 正確な"
             <span id="quizTimerText" class="quiz-timer-text"></span>
           </div>
           <div id="choices" class="choices"></div>
+          <button id="quizImportButton" type="button" data-goto-step="import" hidden>単語を取り込む</button>
           <button id="dontKnowButton" class="dont-know" type="button" hidden>わからない</button>
           <p id="quizFeedback" class="feedback" role="status" aria-live="polite"></p>
           <p id="quizNextHint" class="quiz-next-hint" hidden></p>
@@ -7617,7 +7631,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.7.2</span>
+        <span class="app-footer-version">バージョン 1.8.0</span>
         <span class="app-footer-note">
           新しい版が出ると画面でお知らせします。出ないときは、アプリを一度終了して開き直してください。
         </span>
@@ -7811,7 +7825,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.7.2";
+  const APP_REV = "1.8.0";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -18493,6 +18507,9 @@ const elements = {
   quizMoreModes: document.querySelector("#quizMoreModes"),
   quizSetupScope: document.querySelector("#quizSetupScope"),
   exitQuizButton: document.querySelector("#exitQuizButton"),
+  quizImportButton: document.querySelector("#quizImportButton"),
+  contextConsentNote: document.querySelector("#contextConsentNote"),
+  quizRangeConsentNote: document.querySelector("#quizRangeConsentNote"),
   wordSortSelect: document.querySelector("#wordSortSelect"),
   favoriteFilterButton: document.querySelector("#favoriteFilterButton"),
   quizWord: document.querySelector("#quizWord"),
@@ -19401,6 +19418,7 @@ function syncQuizTimer(questionActive) {
     !questionActive ||
     !currentQuiz ||
     activeStepId !== "quiz" ||
+    elements.streakPanel?.hidden === false ||
     document.hidden ||
     !windowFocused
   ) {
@@ -27850,13 +27868,15 @@ function renderDecks() {
 
 let statusRepeatTimer = 0; // 同じ文の入れ直し待ち（別の文が来たら取り消す）
 
-function setStatus(message) {
+function setStatus(message, options) {
   const text = String(message ?? "");
   // 同じ文をそのまま入れ直すと DOM に変化が無く、読み上げ（role="status"）が2回目を読まない
   // （2段階確認の案内を4秒後にもう一度出すとき等）。一度空にして次のタイミングで入れ直す。
   // 入れ直しの前に別の文が来たら入れ直しは取り消す（取り消さないと新しい文が古い文で上書きされた）。
   window.clearTimeout(statusRepeatTimer);
   statusRepeatTimer = 0;
+  // #status は取り込み画面の中にあるので、ほかの画面では通知にも出す（quiet＝同じ内容が画面に出ている）
+  if (!options?.quiet && typeof showStatusNotice === "function") showStatusNotice(text);
   if (text && elements.status.textContent === text) {
     elements.status.textContent = "";
     statusRepeatTimer = window.setTimeout(() => {
@@ -27879,11 +27899,19 @@ function showInlineSaveNotice(message, state) {
   elements.saveNotice.dataset.state = state;
   elements.saveNotice.textContent = message;
   elements.saveNotice.hidden = false;
-  const visibleMs = state === "error" ? INLINE_SAVE_ERROR_VISIBLE_MS : 3000;
+  // info は長い説明もあるので、文の長さに合わせて 4〜10 秒出す
+  const visibleMs = state === "error" ? INLINE_SAVE_ERROR_VISIBLE_MS
+    : state === "info" ? Math.min(10000, Math.max(4000, message.length * 100)) : 3000;
   inlineSaveNoticeHideTimer = window.setTimeout(() => {
     elements.saveNotice.hidden = true;
     elements.saveNotice.textContent = "";
   }, visibleMs);
+}
+
+function showStatusNotice(text) {
+  // 表示中の保存失敗は上書きしない
+  if (!text || activeStepId === "import" || Date.now() < inlineSaveErrorVisibleUntil) return;
+  showInlineSaveNotice(text, "info");
 }
 
 function scheduleInlineSaveSuccess(message) {
@@ -30185,7 +30213,7 @@ function updateOcrProgress(label, percent = null) {
 
 function setOcrRunStage(run, message, percent = null) {
   ensureOcrRunActive(run);
-  setStatus(message);
+  setStatus(message, { quiet: true }); // 進み具合は変わるたびに呼ばれるので通知に出さない
   updateOcrProgress(message, percent);
 }
 
@@ -31275,21 +31303,40 @@ function renderQuizIntro() {
     return;
   }
   elements.quizWord.textContent = "クイズを始めましょう";
-  elements.quizFeedback.textContent =
-    availableQuizWords().length > 0
-      ? "上の「クイズを始める（おまかせ）」を押すと、保存した単語の意味クイズが始まります。"
-      : "通常出題できる単語がありません。CEFRや単語帳の条件を変えるか、一覧から選んで復習できます。";
+  if (availableQuizWords().length > 0) {
+    elements.quizFeedback.textContent = "上の「クイズを始める（おまかせ）」を押すと、保存した単語の意味クイズが始まります。";
+  } else if (quizSelectedDeckWords().length === 0) {
+    elements.quizFeedback.textContent = "通常出題できる単語がありません。CEFRや単語帳の条件を変えるか、一覧から選んで復習できます。";
+  } else {
+    elements.quizWord.textContent = "今日の分は終わりました";
+    elements.quizFeedback.textContent = `${nextReviewDateText()}一覧から選んで復習もできます。`;
+  }
 }
 
 function renderQuizEmpty() {
   const label = document.querySelector("#quizCard .quiz-label");
   if (label) label.textContent = "出題単語";
   elements.choices.innerHTML = "";
+  if (!quizEmptyReason && quizSelectedDeckWords().length === 0) {
+    elements.quizWord.textContent = "出題できる単語がありません";
+    elements.quizFeedback.textContent = "通常出題できる単語がありません。CEFRや単語帳の条件を変えるか、一覧から選んで復習できます。";
+    return;
+  }
   elements.quizWord.textContent = quizEmptyReason
     ? "出題できる単語が足りません"
-    : "今出せる問題はありません";
-  elements.quizFeedback.textContent = quizEmptyReason ||
-    "2回連続で正解した単語は習得済みとして保存され、通常クイズからは外れています。復習対象ができるまで待つか、一覧から選んで復習できます。";
+    : "今日の分は終わりました";
+  elements.quizFeedback.textContent = quizEmptyReason || `${nextReviewDateText()}一覧から選んで復習もできます。`;
+}
+
+// 出題範囲でいちばん早い、これからの復習日。無ければ空文字
+function nextReviewDateText(now = Date.now()) {
+  const next = quizSelectedDeckWords().reduce((min, word) => {
+    const at = Number(word.learning?.nextReviewAt || 0);
+    return at > now && at < min ? at : min;
+  }, Infinity);
+  if (next === Infinity) return "";
+  const date = new Date(next);
+  return `次の復習日は${date.getMonth() + 1}/${date.getDate()}です。`;
 }
 
 function updateQuizControls() {
@@ -31309,7 +31356,9 @@ function updateQuizControls() {
   // 出題中はモバイルのヘッダーを圧縮するため、body に目印のクラスを付け外しする
   document.body.classList.toggle("quiz-active", quizActive && !showingResult);
   // 出題中はクイズ設定欄を隠して、問題と選択肢を上に表示する
-  if (elements.quizSetup) elements.quizSetup.hidden = quizActive || showingResult;
+  const noWords = typeof appState !== "undefined" && appState.words.length === 0;
+  if (elements.quizSetup) elements.quizSetup.hidden = quizActive || showingResult || noWords;
+  if (elements.quizImportButton) elements.quizImportButton.hidden = !noWords || quizActive || showingResult;
   elements.startQuizButton.hidden = quizActive || showingResult;
   if (elements.difficultQuizButton) elements.difficultQuizButton.hidden = quizActive || showingResult;
   if (elements.easyQuizButton) elements.easyQuizButton.hidden = quizActive || showingResult;
@@ -31334,7 +31383,8 @@ function updateQuizControls() {
     const canAdvance = !elements.nextQuizButton.hidden && currentQuiz?.answered;
     elements.quizNextHint.hidden = !canAdvance;
     if (canAdvance) {
-      const showKeyboardHint = keyboardHintsEnabled();
+      const showKeyboardHint =
+        keyboardHintsEnabled() && !globalThis.matchMedia?.("(max-width: 760px), (pointer: coarse)")?.matches;
       if (autoNextEnabled() && !currentQuiz.timedOut) {
         elements.quizNextHint.textContent = showKeyboardHint
           ? `${autoNextDelay() / 1000}秒後に自動で進みます（「次の問題」またはNキーですぐ進めます）。`
@@ -31354,7 +31404,9 @@ function updateQuizControls() {
   }
   if (elements.quizKeyboardHint) {
     elements.quizKeyboardHint.textContent = inFlashcard
-      ? "スペース＝意味を表示 / ←＝知らない / →＝知ってる"
+      ? flashcardSession.confidenceMode
+        ? "1＝知らない / 2＝あやふや / 3＝確実 / スペース＝次へ"
+        : "スペース＝意味を表示 / ←＝知らない / →＝知ってる"
       : "キー 1–4＝解答 / N＝次へ / 0＝わからない";
   }
   if (elements.quizSpeakButton) {
@@ -31389,9 +31441,9 @@ function renderAccuracy() {
     { correct: 0, wrong: 0 },
   );
   const attempts = totals.correct + totals.wrong;
-  const rate = attempts === 0 ? 0 : Math.round((totals.correct / attempts) * 100);
+  const rate = attempts === 0 ? "—" : `${Math.round((totals.correct / attempts) * 100)}%`;
   // 今のセッションではなく、選んでいる単語帳のこれまでの全解答から計算した値なので「累計」と示す。
-  elements.accuracy.textContent = `正答率（累計） ${rate}%`;
+  elements.accuracy.textContent = `正答率（累計） ${rate}`;
 }
 
 function wordAccuracy(word) {
@@ -31481,6 +31533,7 @@ function persistReviewProgress() {
         // 「▶ 再開」後の回答も、元の抜き取りや当日分に数えるための印。
         recoverySessionId: reviewSession.recoverySessionId || "",
         easyOrder: Boolean(reviewSession.easyOrder), // 進捗欄の「現在 A1」表示を再開後も保つ
+        keepOrder: Boolean(reviewSession.keepOrder),
         missedIds: reviewSession.missedIds,
         savedAt: Date.now(),
       }),
@@ -31563,6 +31616,7 @@ function resumeSavedReview() {
     reverse: Boolean(saved.reverse),
     missedIds: Array.isArray(saved.missedIds) ? saved.missedIds : [],
     easyOrder: Boolean(saved.easyOrder),
+    keepOrder: Boolean(saved.keepOrder),
     recoverySessionId: String(saved.recoverySessionId || ""),
   };
   // 旧版の「今日のぶん」は印を持たない。中断時に開いていた旧プランにだけ結び直す。
@@ -31572,6 +31626,7 @@ function resumeSavedReview() {
       reviewSession.recoverySessionId = `today:${state.sessionId}`;
     }
   }
+  if (elements.streakPanel?.hidden === false) closeStreakPanel(); // 開いたままだと制限時間が止まる
   reviewResult = null; // 再開したら前回の結果表示は消す
   quizEmptyReason = "";
   currentQuiz = null;
@@ -31580,6 +31635,7 @@ function resumeSavedReview() {
   elements.quizWord.closest(".panel").scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
   // renderQuiz() の中で「全単語ブロック中」等により即座に endReview されると reviewSession は
   // null になっている。その場合は endReview 側のメッセージを優先し、ここでは上書きしない。
+  if (reviewSession) elements.quizWord.focus?.({ preventScroll: true });
   if (reviewSession) setStatus(`前回の続きから再開しました（残り${reviewSession.queue.length}語）。`);
 }
 
@@ -31602,6 +31658,9 @@ function startReview(ids, options = {}) {
   }
   // 直前の問題の自動送りが残っていると、新しいセッションの1問目を勝手に作り直す。
   clearAutoNextTimer();
+  if (elements.streakPanel?.hidden === false) closeStreakPanel(); // 開いたままだと制限時間が止まる
+  // フラッシュカードから移ったときは、終了後に始めていない通常クイズへ入らないようにする
+  if (flashcardSession) quizStarted = false;
   flashcardSession = null;
   flashcardRevealed = false;
   let queue;
@@ -31636,6 +31695,7 @@ function startReview(ids, options = {}) {
     reverse: resolveQuizReverse(),
     missedIds: [], // このセッション中に一度でも間違えた単語ID（完走時のサマリ用）
     easyOrder: Boolean(options.easyOrder), // やさしい順モード（進捗欄に現在レベルを表示）
+    keepOrder: options.shuffle === false, // 「もう一度解く」でも順番を変えない
     // 復帰の抜き取りと今日のぶんを識別し、通常の復習で解いた語が混ざるのを防ぐ。
     recoverySessionId: String(options.recoverySessionId || ""),
   };
@@ -31650,6 +31710,7 @@ function startReview(ids, options = {}) {
   elements.quizWord.closest(".panel").scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
   // renderQuiz() の中で「選んだ単語が全部ブロック中」等により即座に endReview されると
   // reviewSession は null になっている。その場合は endReview 側のメッセージを優先する。
+  if (reviewSession) elements.quizWord.focus?.({ preventScroll: true });
   if (reviewSession) setStatus(`${reviewSession.total}語の${label}を開始しました。`);
 }
 
@@ -32115,6 +32176,7 @@ function validatedQuizRangeValue(input, label, total) {
 
 // 選んだ単語帳・番号の範囲でクイズ（出題セッション）を開始する
 function startQuizFromRange() {
+  if (elements.quizRangeConsentNote) elements.quizRangeConsentNote.textContent = "";
   const words = quizSelectedDeckWords();
   const total = words.length;
   if (total === 0) {
@@ -32155,9 +32217,11 @@ function startQuizFromRange() {
   // 「作らない」設定では保存済み例文しか使わず通信しないので、確認は不要。
   if (contextAmount !== "none" && contextGenMode() !== "off" && !contextNetworkConsented()) {
     if (!armDangerButton(elements.quizRangeStartButton, "もう一度押すと開始")) {
-      setStatus(
-        "例文問題を含めると、出題する単語と意味を外部サービス（辞書API・語彙API、AIキー設定時はGeminiまたはGroq）へ送って例文と選択肢を作ります。よければもう一度「この設定で出題」を押してください。「出さない」に戻せば送信しません。",
-      );
+      const consentMessage =
+        "例文問題を含めると、出題する単語と意味を外部サービス（辞書API・語彙API、AIキー設定時はGeminiまたはGroq）へ送って例文と選択肢を作ります。よければもう一度「この設定で出題」を押してください。「出さない」に戻せば送信しません。";
+      // 数秒で消える通知には頼らず、押したボタンの近くに残す
+      if (elements.quizRangeConsentNote) elements.quizRangeConsentNote.textContent = consentMessage;
+      setStatus(consentMessage, { quiet: true });
       return;
     }
     saveSetting(CONTEXT_GEN_CONSENT_KEY, "1");
@@ -32250,6 +32314,7 @@ function startFlashcardsFromIds(ids, options = {}) {
     behavior: prefersReducedMotion() ? "auto" : "smooth",
     block: "start",
   });
+  elements.flashcardFlipButton?.focus({ preventScroll: true });
   setStatus(`${validIds.length}語のフラッシュカードを開始しました。`);
 }
 
@@ -32339,13 +32404,14 @@ function renderFlashcard() {
     elements.flashcardMeaning.hidden = !flashcardRevealed;
   }
   if (elements.flashcardHint) {
+    const touch = globalThis.matchMedia?.("(max-width: 760px), (pointer: coarse)")?.matches;
     elements.flashcardHint.textContent = confMode
       ? flashcardRevealed
-        ? "意味を確認したら次へ（スペースキーまたは→）"
-        : "意味を思い出せた自信を選んでください（1=知らない 2=あやふや 3=確実）"
+        ? touch ? "意味を確認したら「次へ」を押してください" : "意味を確認したら次へ（スペースキーまたは→）"
+        : touch ? "意味を思い出せた自信を選んでください" : "意味を思い出せた自信を選んでください（1=知らない 2=あやふや 3=確実）"
       : flashcardRevealed
-        ? "← 知らない / 知ってる →（矢印キーまたはスワイプ）"
-        : "タップまたはスペースキーで意味を表示";
+        ? touch ? "← 知らない / 知ってる →（スワイプでも選べます）" : "← 知らない / 知ってる →（矢印キーまたはスワイプ）"
+        : touch ? "タップで意味を表示" : "タップまたはスペースキーで意味を表示";
   }
   if (elements.flashcardActions) {
     elements.flashcardActions.hidden = confMode || !flashcardRevealed;
@@ -32439,6 +32505,8 @@ function gradeFlashcardConfidence(level) {
   flashcardSession.answeredId = wordId;
   flashcardRevealed = true;
   renderQuiz();
+  // 押した申告ボタンは隠れるので「次へ」に移す
+  if (typeof elements !== "undefined") elements.flashcardNextButton?.focus({ preventScroll: true });
 }
 
 function advanceFlashcard() {
@@ -32456,6 +32524,7 @@ function advanceFlashcard() {
     return;
   }
   renderQuiz();
+  if (typeof elements !== "undefined") elements.flashcardFlipButton?.focus({ preventScroll: true });
 }
 
 function finishFlashcardSession() {
@@ -32500,6 +32569,7 @@ function finishFlashcardSession() {
     midCount > 0
       ? `フラッシュカード完了：${session.order.length}語中、確実${known}語 / あやふや${midCount}語でした。`
       : `フラッシュカード完了：${session.order.length}語中${known}語を「知ってる」に仕分けしました。`,
+    { quiet: midCount === 0 }, // 「あやふや」が無ければ結果画面と同じ内容
   );
 }
 
@@ -32654,6 +32724,8 @@ function buildReviewResult(session) {
     allIds: (session.allIds || []).slice(),
     context: Boolean(session.context), // 「もう一度解く」で例文モードを維持するため保持する
     contextAmount: normalizeQuizContextAmount(session.contextAmount),
+    keepOrder: Boolean(session.keepOrder),
+    easyOrder: Boolean(session.easyOrder),
   };
 }
 
@@ -32677,7 +32749,10 @@ function renderReviewResult() {
 
   const score = document.createElement("p");
   score.className = "review-result-score";
-  if (result.flashcard) {
+  if (result.endless) {
+    // label は「もう一度解く」の復習名なので、成績の文には使わない
+    score.textContent = `おまかせ：${result.total}問中${result.total - result.missedCount}問正解`;
+  } else if (result.flashcard) {
     score.textContent = `${result.label}：${result.total}語中${correct}語を「知ってる」に仕分け`;
   } else if (result.missedCount === 0) {
     score.textContent = `${result.label}：全${result.total}語を間違えずにクリア`;
@@ -32728,6 +32803,8 @@ function renderReviewResult() {
       label: result.label,
       context: result.context,
       contextAmount: result.contextAmount,
+      shuffle: result.keepOrder ? false : undefined,
+      easyOrder: result.easyOrder,
     });
   });
   const close = document.createElement("button");
@@ -32737,7 +32814,11 @@ function renderReviewResult() {
     reviewResult = null;
     playSound("tap");
     renderQuiz();
+    // 途中の通常クイズへ戻るときは開始ボタンが隠れているので、問題へ移す
+    (elements.startQuizButton?.hidden ? elements.quizWord : elements.startQuizButton)?.focus?.({ preventScroll: true });
   });
+  // おまかせの「もう一度解く」は間違えた単語だけなので、無ければ出さない
+  if (result.endless && result.allIds.length === 0) again.hidden = true;
   actions.append(again, close);
   box.append(actions);
 
@@ -32772,7 +32853,7 @@ function renderReviewResult() {
     result.focusMoved = true;
     if (shouldMoveFocusToReviewResult(document.activeElement)) {
       try {
-        again.focus({ preventScroll: true });
+        (again.hidden ? close : again).focus({ preventScroll: true });
       } catch {
         /* 焦点移動は補助。失敗しても結果表示は続ける */
       }
@@ -34648,6 +34729,7 @@ function initContextGenSettings() {
 
 // 「例文で解く」独立モード。例文はその場で自動生成するので、原則すべての単語が対象。
 function startContextQuiz() {
+  if (elements.contextConsentNote) elements.contextConsentNote.textContent = "";
   const words = contextEligibleWords();
   if (words.length === 0) {
     setStatus(
@@ -34665,9 +34747,11 @@ function startContextQuiz() {
         contextGenMode() === "auto" && !aiProviderForContext()
           ? "AIキーを設定すると例文と選択肢の品質が上がります（未設定のままでも辞書で利用できます）。"
           : "";
-      setStatus(
-        `例文モード（空所補充）は、出題する単語とその意味を外部サービス（辞書API dictionaryapi.dev と予備の freedictionaryapi.com・en.wiktionary.org / 語彙API datamuse.com、AIキー設定時はGeminiまたはGroq）へ送って例文と選択肢を作ります。AI利用時は、1回の応答内で4択を自己検証します。${keyGuide ? `${keyGuide} ` : ""}よければもう一度押してください。設定の「例文モード（空所補充）の例文・誤答の作り方」で「作らない」にすれば送信しません。`,
-      );
+      const consentMessage =
+        `例文モード（空所補充）は、出題する単語とその意味を外部サービス（辞書API dictionaryapi.dev と予備の freedictionaryapi.com・en.wiktionary.org / 語彙API datamuse.com、AIキー設定時はGeminiまたはGroq）へ送って例文と選択肢を作ります。AI利用時は、1回の応答内で4択を自己検証します。${keyGuide ? `${keyGuide} ` : ""}よければもう一度押してください。設定の「例文モード（空所補充）の例文・誤答の作り方」で「作らない」にすれば送信しません。`;
+      // 数秒で消える通知には頼らず、押したボタンの下に残す
+      if (elements.contextConsentNote) elements.contextConsentNote.textContent = consentMessage;
+      setStatus(consentMessage, { quiet: true });
       return;
     }
     saveSetting(CONTEXT_GEN_CONSENT_KEY, "1");
@@ -34974,7 +35058,9 @@ function renderReviewQuiz() {
       // 未回答の残りがすべて出題不能でも、解き終えた語の結果は表示する。
       quizEmptyReason = "";
       reviewResult = buildReviewResult(reviewSession);
-      endReview(buildReviewSummaryMessage(reviewSession));
+      const summary = buildReviewSummaryMessage(reviewSession);
+      endReview();
+      setStatus(summary, { quiet: true }); // 結果画面に出ている
     } else {
       if (reviewSession.recoverySessionId) finishRecoveryProbe();
       clearSavedReviewProgress();
@@ -35415,10 +35501,14 @@ function pickDistractors(pool, answer, count = 3, excludeMeanings = [], options 
     labelKey(answer),
     ...excludeMeanings.map((m) => normalizeMeaning(m)),
   ]);
-  const answerPos = answer.pos?.tag || null;
+  const preferDifferentPos = Boolean(options.preferDifferentPos);
+  // 品詞が未保存の語は同梱の表で補う。空所補充は採点の根拠を変えないので保存済みの品詞だけ。
+  const posOf = (word) =>
+    word.pos?.tag ||
+    (!preferDifferentPos && typeof builtinPosTag === "function" ? builtinPosTag(word.term) : null);
+  const answerPos = posOf(answer);
   // まず shuffle して同点をランダム化してから、紛らわしさスコアの高い順に並べる。
   // Array.prototype.sort は安定なので、同スコアはシャッフル順（＝ランダム）のまま残る。
-  const preferDifferentPos = Boolean(options.preferDifferentPos);
   // options.confusedIds: 過去にこの答えと取り違えた語の id（並びは「強い相手」が先）。
   // 綴りが似た語（+3）より強く優先する（+5）。引っかけ枠は綴りの紛らわしさと共有で合計1つまで。
   // 空なら confused は常に false で、スコアも乱数の消費も従来と変わらない。
@@ -35443,8 +35533,9 @@ function pickDistractors(pool, answer, count = 3, excludeMeanings = [], options 
       } else if (confusable) {
         score += 3; // 綴りが紛らわしい（affect/effect 等）
       }
-      if (answerPos && word.pos?.tag) {
-        const samePos = word.pos.tag === answerPos;
+      const pos = answerPos ? posOf(word) : null;
+      if (pos) {
+        const samePos = pos === answerPos;
         if (preferDifferentPos) {
           // 空所補充：品詞が違う語を上に。同じ品詞は空所へ入り得るので最後に回す。
           if (!samePos) score += 2;
@@ -35713,7 +35804,7 @@ function learnConfusionFromAnswer(quiz, choiceId, dontKnow) {
   }
 }
 
-// 表示する「いまの連続日数」。最後に解いたのが今日か昨日なら保存済みの count、
+// 表示する「いまの連続日数」。最後に解いたのが今日（以降）か昨日なら保存済みの count、
 // それより前なら連続は途切れているので 0（次に解くと updateStreakOnAnswer が1日目から数え直す）。
 // 保存値は書き換えない。表示だけを揃える純関数で、ヘッダーの🔥と開始画面の「今日の状況」が共有する。
 // 端末の時計が1日先の記録（normalizeStreak が許す範囲）は、今日と同じく続いているものとして扱う。
@@ -35721,10 +35812,8 @@ function currentStreakCount(streak, todayKey = localDateString()) {
   const count = Math.max(0, Math.floor(Number(streak?.count) || 0));
   const last = String(streak?.last || "");
   if (count === 0 || !last) return 0;
-  // 回答時の更新（updateStreakOnAnswer）と同じ境界にする: 最後が「今日」か「昨日」なら継続、
-  // それ以外（途切れた・端末の時計が進んでいて未来の日付）は、次に解くと1日目から数え直されるので0。
-  // 未来の日付を継続扱いにすると「連続5日」と出ていたのに、1問解くと「1日」へ戻る食い違いが起きる。
-  if (last === todayKey) return count;
+  // 回答時の更新（updateStreakOnAnswer）と同じ境界にする。時差などで未来の日付になった記録も継続扱い。
+  if (last >= todayKey) return count;
   const [y, m, d] = todayKey.split("-").map(Number);
   return last === localDateString(new Date(y, m - 1, d - 1)) ? count : 0;
 }
@@ -37440,6 +37529,7 @@ function openStreakPanel() {
     if (/^\d+$/.test(value.textContent.trim())) countUp(value, Number(value.textContent), 600);
   }
   panel.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "nearest" });
+  updateQuizControls(); // 読んでいる間は制限時間を止める
 }
 
 function closeStreakPanel() {
@@ -37453,6 +37543,8 @@ function closeStreakPanel() {
     // 非表示コントロールにフォーカスが残らないよう、開いたバッジへ戻す
     if (!elements.streakBadge.hidden) elements.streakBadge.focus();
   }
+  if (currentQuiz && !currentQuiz.answered) currentQuiz.shownAt = Date.now();
+  updateQuizControls();
 }
 
 function toggleStreakPanel() {
@@ -37463,7 +37555,7 @@ function toggleStreakPanel() {
 }
 
 // 解答のたびに連続学習日数を更新する。
-// last=今日→何もしない / last=昨日→count+1 / それ以外→count=1（日付は端末ローカルタイム）
+// last=今日以降→何もしない / last=昨日→count+1 / それ以外→count=1（日付は端末ローカルタイム）
 function updateStreakOnAnswer() {
   let streakIncreased = false;
   try {
@@ -37472,7 +37564,7 @@ function updateStreakOnAnswer() {
     // 丸めた結果（未来日付→今日）はその場で確定する。確定しないと、未来日付の記録が残ったまま
     // 毎回「今日」に丸められて下の分岐に入らず、開いたままの端末では日付をまたいでも連続日数が増えない。
     if (String(appState.streak?.last || "") !== streak.last) appState.streak = streak;
-    if (streak.last !== today) {
+    if (streak.last < today) {
       const previousCount = streak.count;
       const yesterday = new Date();
       yesterday.setDate(yesterday.getDate() - 1);
@@ -37687,6 +37779,7 @@ function gradeQuiz(choiceId, dontKnow = false, options = {}) {
     dueAtBefore: word.learning?.nextReviewAt,
   };
 
+  const wasMastered = word.learning.status === "mastered";
   // 範囲クイズ・総復習でも通常クイズと同じ判定で学習状態（習得/復習）を更新する
   appState.quizCounter += 1;
   // 表示中に同期で学習進捗が変わっていたら、作問時の期限到来をそのまま使わない。
@@ -37703,6 +37796,7 @@ function gradeQuiz(choiceId, dontKnow = false, options = {}) {
   if (!reviewSession && !currentQuiz.flashcard) {
     quizSessionStats.answered += 1;
     if (isCorrect) quizSessionStats.correct += 1;
+    else (quizSessionStats.missedIds ||= []).push(word.id);
   }
   renderDailyGoalChip();
   maybeCelebrateDailyGoal();
@@ -37732,7 +37826,7 @@ function gradeQuiz(choiceId, dontKnow = false, options = {}) {
   // 誤答を記録したときだけ、次から並べて出すことを一言添える。
   const confusedWord = learnConfusionFromAnswer(currentQuiz, choiceId, dontKnow);
   const confusionNote = confusedWord?.term
-    ? `（次から「${confusedWord.term}」と並べて出します）`
+    ? `（次にこの単語が出るとき、「${confusedWord.term}」も選択肢に入れます）`
     : "";
 
   if (currentQuiz.flashcard) {
@@ -37776,9 +37870,13 @@ function gradeQuiz(choiceId, dontKnow = false, options = {}) {
     return;
   }
 
+  const due = new Date(Number(word.learning.nextReviewAt || 0));
+  const dueText = due.getTime() > Date.now() ? `${due.getMonth() + 1}/${due.getDate()}` : "";
   elements.quizFeedback.textContent = isCorrect
     ? word.learning.status === "mastered"
-      ? "正解！2回連続正解で、この単語は習得済みになりました。"
+      ? wasMastered
+        ? dueText ? `正解！次の復習は${dueText}です。` : "正解！"
+        : `正解！2回連続正解で習得済みです。${dueText ? `${dueText}にもう一度確認します。` : ""}`
       : word.learning.reviewAt === 0
         ? "正解！明日の復習でもう一度確認します。"
         : "正解！5〜8問後にもう一度確認します。"
@@ -38347,14 +38445,14 @@ function speakWord(term, button = null) {
   }
   utterance.onstart = () => {
     if (button && activeSpeechUtterance === utterance) {
-      setStatus(isExample ? "例文を読み上げています。" : `「${spokenTerm}」の発音を再生しています。`);
+      setStatus(isExample ? "例文を読み上げています。" : `「${spokenTerm}」の発音を再生しています。`, { quiet: true });
     }
   };
   utterance.onend = () => {
     if (activeSpeechUtterance !== utterance) return;
     activeSpeechUtterance = null;
     resetSpeechButton(button, spokenTerm);
-    if (button) setStatus(isExample ? "例文を読み上げました。" : `「${spokenTerm}」の発音を再生しました。`);
+    if (button) setStatus(isExample ? "例文を読み上げました。" : `「${spokenTerm}」の発音を再生しました。`, { quiet: true });
   };
   utterance.onerror = (event) => {
     if (activeSpeechUtterance !== utterance) return;
@@ -39597,7 +39695,7 @@ elements.saveParsedButton.addEventListener("click", async () => {
     window.clearTimeout(inlineSaveNoticeTimer); // 直前の保存の成功通知が、この案内を上書きしないように
     renderCandidates({ force: true });
     const message = "保存できる候補がありません。各候補の理由を確認してください。";
-    setStatus(message);
+    setStatus(message, { quiet: true });
     showInlineSaveNotice(message, "error"); // #status は取り込み画面にあり、確認画面からは見えない
     playSound("wrong");
     return;
@@ -39672,6 +39770,7 @@ elements.saveParsedButton.addEventListener("click", async () => {
     const keptBack = rejected.length ? `${rejected.length}件は保存できず残しました。` : "";
     setStatus(
       `単語帳「${deckName(targetDeckId)}」に${cleaned.length}件を保存しました。${keptBack}`,
+      { quiet: true }, // 確認画面には下の短い通知だけを出す
     );
     scheduleInlineSaveSuccess(`${cleaned.length}件を保存しました。`);
     playSound(cleaned.length > 0 ? "save" : "wrong");
@@ -39940,6 +40039,11 @@ document.addEventListener("keydown", (event) => {
   if (tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable) {
     return;
   }
+  // Enter の長押しで「裏返す→採点」が回り、見ていないカードが記録されないようにする
+  if (event.repeat && event.key === "Enter" && target.closest?.("#flashcardStage button")) {
+    event.preventDefault();
+    return;
+  }
   // ボタン等の Enter / Space は横取りしない。解答後の選択肢・開いている手順タブ・申告後のカードは、押しても何も起きないので例外。
   if (event.key === "Enter" || event.key === " " || event.code === "Space") {
     const control = target.closest?.('button, a[href], summary, [role="button"], [role="link"], [role="tab"], [role="switch"]');
@@ -40003,6 +40107,7 @@ let quizSessionStats = { answered: 0, correct: 0 };
 
 elements.startQuizButton.addEventListener("click", () => {
   clearAutoNextTimer();
+  if (elements.streakPanel?.hidden === false) closeStreakPanel(); // 開いたままだと制限時間が止まる
   clearSavedReviewProgress(); // 再開せず別のクイズを始めたら、前回の続きは破棄する
   flashcardSession = null;
   flashcardRevealed = false;
@@ -40016,6 +40121,7 @@ elements.startQuizButton.addEventListener("click", () => {
   playSound(currentQuiz ? "next" : "wrong");
   // 設定欄が消えたぶん、問題カードを画面の上に持ってくる
   elements.quizWord.closest(".panel").scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
+  elements.quizWord.focus?.({ preventScroll: true }); // 押したボタンが隠れるので問題へ移す
 });
 
 // 通常クイズを途中でやめて、設定欄に戻る
@@ -40035,13 +40141,29 @@ elements.exitQuizButton?.addEventListener("click", () => {
         ? `フラッシュカードを終了しました：${answered}語中${known}語を「知ってる」に仕分けました。`
         : "フラッシュカードを終了しました。",
     );
+    elements.startQuizButton?.focus?.({ preventScroll: true });
     return;
   }
   quizStarted = false;
   currentQuiz = null;
   quizEmptyReason = "";
   normalQuizQuestionNumber = 0;
+  const { answered, correct, missedIds = [] } = quizSessionStats;
+  if (answered > 0) {
+    const missedWords = [...new Set(missedIds)]
+      .map((id) => appState.words.find((word) => word.id === id))
+      .filter(Boolean);
+    reviewResult = {
+      label: "間違えた単語",
+      endless: true,
+      total: answered,
+      missedCount: answered - correct,
+      missedWords: missedWords.map((word) => ({ term: word.term, meaning: word.meaning })),
+      allIds: missedWords.map((word) => word.id),
+    };
+  }
   renderQuiz();
+  if (!reviewResult) elements.startQuizButton?.focus?.({ preventScroll: true });
   // 今回のセッションの成果をひとこと添えて終える（何も解いていなければ従来どおり）
   if (quizSessionStats.answered > 0) {
     const rate = Math.round((quizSessionStats.correct / quizSessionStats.answered) * 100);
@@ -40049,6 +40171,7 @@ elements.exitQuizButton?.addEventListener("click", () => {
     const goalNote = goal ? ` 今日 ${todayAnswerCount()}/${goal}問。` : "";
     setStatus(
       `クイズ終了：${quizSessionStats.answered}問中 ${quizSessionStats.correct}問正解（正答率${rate}%）。${goalNote}おつかれさまでした！`,
+      { quiet: true }, // 結果画面に出ている
     );
   } else {
     setStatus("クイズをやめました。設定を変えて再開できます。");
@@ -40061,25 +40184,39 @@ elements.dontKnowButton.addEventListener("click", () => {
   gradeQuiz(null, true);
 });
 
-elements.nextQuizButton.addEventListener("click", () => {
+elements.nextQuizButton.addEventListener("click", (event) => {
   clearAutoNextTimer();
+  // 次の単語を読み上げ利用者に知らせる。自動送りで別の場所の操作を奪わないよう、解答まわりに居るときだけ。
+  const active = document.activeElement;
+  // Safari はタップしたボタンに焦点を移さないので、利用者が押したとき（isTrusted）は焦点の位置を問わない
+  const followFocus = event?.isTrusted || (active && (active === elements.nextQuizButton || active === elements.quizWord ||
+    active === elements.dontKnowButton || elements.choices.contains?.(active)));
+  const focusQuestion = () => {
+    if (!followFocus) return;
+    active?.blur?.(); // 見出しに居たままだと読み直されない
+    elements.quizWord.focus?.({ preventScroll: true });
+  };
   if (reviewSession) {
     if (reviewSession.queue.length === 0) {
       // セッション完走：クイズカード内を専用の結果表示（正解数・間違えた単語・
       // 再挑戦導線）に切り替え、ステータス欄にもサマリを出す。
       reviewResult = buildReviewResult(reviewSession);
-      endReview(buildReviewSummaryMessage(reviewSession));
+      const summary = buildReviewSummaryMessage(reviewSession);
+      endReview();
+      setStatus(summary, { quiet: true }); // 結果画面に出ている
       playSound("success");
       return;
     }
     currentQuiz = null;
     playSound("next");
     renderQuiz();
+    focusQuestion();
     return;
   }
 
   renderQuiz(true);
   playSound(currentQuiz ? "next" : "wrong");
+  focusQuestion();
 });
 
 elements.generalReviewButton.addEventListener("click", startGeneralReview);
@@ -40087,7 +40224,10 @@ elements.difficultQuizButton?.addEventListener("click", () => startDifficultQuiz
 elements.easyQuizButton?.addEventListener("click", startEasyQuiz);
 elements.contextQuizButton?.addEventListener("click", startContextQuiz);
 elements.startFlashcardButton?.addEventListener("click", startFlashcardMode);
-elements.exitReviewButton.addEventListener("click", () => endReview("復習を終了しました。"));
+elements.exitReviewButton.addEventListener("click", () => {
+  endReview("復習を終了しました。");
+  (elements.startQuizButton?.hidden ? elements.quizWord : elements.startQuizButton)?.focus?.({ preventScroll: true });
+});
 elements.quizRangeStartButton?.addEventListener("click", startQuizFromRange);
 elements.resumeQuizButton?.addEventListener("click", resumeSavedReview);
 
@@ -40100,7 +40240,7 @@ elements.streakBadge?.addEventListener("click", () => {
   if (elements.streakPanel?.hidden !== false) {
     if (streak.count === 0) {
       setStatus("学習の記録を開きました。クイズに1問答えると記録が始まります。");
-    } else if (streak.last === localDateString()) {
+    } else if (streak.last >= localDateString()) {
       setStatus(`🔥 ${streak.count}日連続で学習中！この調子で続けましょう。`);
     } else {
       setStatus(`今日はまだ解いていません。1問解くと連続記録が続きます（現在${streak.count}日）。`);
@@ -41357,7 +41497,7 @@ elements.clearAllButton.addEventListener("click", () => {
   // ボタンは設定タブにあるため、メッセージも設定タブ内（ボタン直下）に表示する
   const say = (message) => {
     if (elements.clearAllStatus) elements.clearAllStatus.textContent = message;
-    setStatus(message);
+    setStatus(message, { quiet: true });
   };
   const count = appState.words.length;
   if (count === 0) {

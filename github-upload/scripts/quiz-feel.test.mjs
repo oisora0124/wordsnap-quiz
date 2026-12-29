@@ -155,6 +155,7 @@ test("openStreakPanel は視差効果を減らす設定では stats-enter を付
     renderStreakBadge() {},
     renderStreakCalendar() {},
     prefersReducedMotion: () => true,
+    updateQuizControls() {},
     statsDeckIds: new Set(),
     statsFilterOpen: false,
     statsCefrGuideOpen: false,

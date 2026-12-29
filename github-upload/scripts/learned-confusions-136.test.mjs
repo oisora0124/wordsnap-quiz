@@ -656,7 +656,7 @@ test("配線: 通常クイズ・復習セッションは取り違えの相手を
   const learn = extractFunction("learnConfusionFromAnswer");
   assert.match(learn, /if \(!key \|\| key !== confusionStoreKey\(\)\) return null;/, "作成時と採点時の識別が違えば記録しない");
   assert.equal((grade.match(/\+= confusionNote;/g) || []).length, 2, "復習・通常の誤答フィードバックの両方に添える");
-  assert.match(html, /（次から「\$\{confusedWord\.term\}」と並べて出します）/);
+  assert.match(html, /（次にこの単語が出るとき、「\$\{confusedWord\.term\}」も選択肢に入れます）/);
   // 例文の作問（buildContextChoices）は別経路で、今回は触らない
   assert.equal(extractFunction("buildContextChoices").includes("confusedIds"), false);
 });
