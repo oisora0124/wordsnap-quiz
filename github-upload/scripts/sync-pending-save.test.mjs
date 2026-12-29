@@ -145,6 +145,10 @@ function sandbox() {
     connectWordsnapSync: async () => {},
     writeV2Credential: () => { ctx.route = ROOM; },
     normalizeState: (s) => copy(s),
+    // 単語帳IDと削除記録の扱いは data-core-guards が本物の関数で確かめる
+    consolidateSameNameDecks: (s) => s,
+    buildDeckIdRemap: () => (id) => id,
+    reviveRestoredWords: () => {},
     persistAppState: () => {},
     renderV2CredentialUi: () => {},
     applySyncIdentityUi: () => {},
@@ -675,8 +679,9 @@ function legacySwitchSandbox(id = LEGACY) {
     "let pendingSyncSwitchWarning = null;",
     "let connectedSyncTarget = '', syncTargetHalted = false;",
     ...[
-      "saveSetting", "storeSyncId", "adoptForeignSyncId", "hideSyncMergeOffer", "showSyncMergeOffer", "connectWordsnapSync", "markSyncedThrough",
-      "syncSwitchWarningFor", "hasUnsentSyncChanges", "shouldPauseSyncSwitch", "switchNativeV2ToForeignLegacy",
+      "saveSetting", "storeSyncId", "adoptForeignSyncId", "blockLegacySwitchWhileV2", "hideSyncMergeOffer", "showSyncMergeOffer",
+      "connectWordsnapSync", "markSyncedThrough", "personalLinkIsStale", "syncSwitchWarningFor", "hasUnsentSyncChanges",
+      "shouldPauseSyncSwitch", "switchNativeV2ToForeignLegacy",
       "showSyncSwitchConfirm", "armDangerButton", "extractSyncIdFromJoinInput",
       "legacySyncEndpoint", "v2SyncEndpoint", "syncRequest", "syncPutState", "buildSyncPayloadState",
       "resetConnectedSyncTarget", "syncTargetChangedElsewhere", "haltSyncForForeignTarget", "syncSendGuardHolds", "syncHeaders",
@@ -1206,13 +1211,28 @@ test("元のキーを書き戻す容量が足りない場合も、保存領域�
   assert.deepEqual(requests, [["GET", FOREIGN, undefined]]);
 });
 
-test("旧キーも残る V2 移行済み端末では、旧方式用の再接続を実行しない", async () => {
+test("旧キーも残る V2 移行済み端末では、旧方式のキー切り替え・発行は何も変えずに断る", async () => {
   const { ctx, requests } = legacySwitchSandbox();
+  vm.runInContext(extractFunction("issueNewSyncId"), ctx);
+  Object.assign(ctx, { generateSyncId: () => "new-key-0000000000000000000000", updateSyncBadge() {} });
   ctx.getActiveV2Credential = () => ({ roomId: ROOM });
-  ctx.failGet = () => true;
-  await ctx.adoptForeignSyncId(FOREIGN);
-  assert.deepEqual(requests, [["GET", ROOM, undefined]]);
-  assert.equal(ctx.status, "offline");
+  const url = ctx.window.location.href;
+  const before = copy(ctx.syncState.id);
+  ctx.elements.syncSwitchWarning = { hidden: true };
+  let click;
+  ctx.elements.syncSwitchAdoptButton = { hidden: false, addEventListener: (_, fn) => { click = fn; } };
+  assert.equal(await ctx.adoptForeignSyncId(FOREIGN), "pending");
+  await ctx.issueNewSyncId();
+  ctx.showSyncSwitchConfirm(FOREIGN, LEGACY);
+  assert.ok(click);
+  assert.equal(ctx.elements.syncSwitchAdoptButton.hidden, true, "効かないボタンを出さない");
+  assert.match(ctx.elements.syncSwitchWarning.textContent, /引き継ぎコードを使ってください/);
+  assert.match(ctx.status, /引き継ぎコードを使ってください/);
+  assert.deepEqual(requests, []);
+  assert.equal(ctx.syncState.id, before);
+  assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), LEGACY);
+  assert.equal(ctx.window.location.href, url);
+  assert.deepEqual(ctx.appState.words.map((w) => w.term), ["keep"]);
 });
 
 test("切り替え先の GET を待つ間は同期を止め、失敗して戻ったあとも切り替え先のデータを元のキーへ送らない", async () => {
@@ -1298,4 +1318,48 @@ test("初回採用に失敗したあと新しいキーを発行できたら、�
   await ctx.pullWordsnapState();
   assert.deepEqual(requests.at(-1).slice(0, 2), ["PUT", NEW]);
   assert.equal(states.get(NEW).words[0].favorite, true);
+});
+
+test("過去の版の復元で送信に失敗したら未送信の印を残し、つながったら戻した内容を送る", async () => {
+  const ctx = sandbox();
+  ctx.syncRequest = async (method, body, opts) => (opts?.revision
+    ? { stateRev: 3, state: { words: [{ term: "restored" }], decks: [], deletions: {}, trash: [] } }
+    : { stateRev: ctx.server.rev });
+  ctx.putErrors.push(service503());
+  await ctx.restoreFromRevision(2);
+  assert.equal(ctx.status, "この端末は戻しました。サーバーへは、つながったときに送ります。");
+  assert.ok(ctx.syncState.dirtyGen > ctx.syncState.syncedGen, "未送信の印が残る");
+  await ctx.pullWordsnapState({ silent: true });
+  await ctx.clock.advance(20000);
+  assert.deepEqual(ctx.server.state.words, [{ term: "restored" }]);
+});
+
+test("通信できないときは、ブラウザの英語文ではなく日本語で知らせる（再送は残す）", async () => {
+  const { ctx } = legacySwitchSandbox();
+  ctx.fetch = async () => { throw new TypeError("Failed to fetch"); };
+  await ctx.pushWordsnapState({ force: true });
+  assert.match(ctx.status, /^通信できませんでした。/);
+  assert.doesNotMatch(ctx.status, /再送します/, "再送されない操作でも出る文なので約束しない");
+  assert.equal(ctx.clock.pending.size, 1, "再送を予約する");
+});
+
+test("起動時の接続に失敗したあとの取得で、前回からの端末だけの単語を送り、表示を戻す", async () => {
+  const ctx = sandbox();
+  Object.assign(ctx.syncState, { connected: false, rev: 0 });
+  Object.assign(ctx, { stateSignature: JSON.stringify, mergeAppStates: (a, b) => {
+    const merged = copy(a);
+    for (const w of b.words) if (!merged.words.some((m) => m.term === w.term)) merged.words.push(w);
+    return merged;
+  } });
+  ctx.appState.words.push({ term: "local-only" });
+  await ctx.pullWordsnapState({ silent: true });
+  assert.deepEqual(ctx.server.state.words.map((w) => w.term), ["keep", "local-only"]);
+  assert.equal(ctx.statusMode, "live");
+
+  const same = sandbox();
+  Object.assign(same.syncState, { connected: false, rev: 0 });
+  Object.assign(same, { stateSignature: JSON.stringify, mergeAppStates: (a) => copy(a) });
+  await same.pullWordsnapState({ silent: true });
+  assert.equal(same.puts.length, 0);
+  assert.equal(same.statusMode, "live", "同期済みなら「未同期」を消す");
 });

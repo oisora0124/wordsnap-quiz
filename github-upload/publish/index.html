@@ -7220,18 +7220,18 @@ accurate 正確な"
               <!-- 要点を先に2行で示し、長い説明は「詳しい説明」に畳む（文言整理のみ・機能は不変） -->
               <p id="syncTitle" data-sync-identity-ui="legacy">
                 <strong>単語と成績は自動でサーバー保存されます。</strong><br />
-                別の端末へは「引き継ぎコード」で引き継ぐのがおすすめです（移行後も個人リンクはそのまま使えます）。
+                別の端末へは「引き継ぎコード」で引き継ぐのがおすすめです<span data-personal-link="ok">（移行後も個人リンクはそのまま使えます）</span>。
               </p>
               <p id="syncNativeTitle" data-sync-identity-ui="v2-native" hidden>
                 <strong>単語と成績は自動でサーバー保存されます。</strong><br />
-                別の端末では「引き継ぎコード」を使うと同じデータに合流できます。
+                別の端末では「引き継ぎコード」を使うと同じデータを使えます。
               </p>
               <details class="sync-detail-more" data-sync-identity-ui="legacy">
                 <summary>詳しい説明</summary>
                 <p>追加した単語とクイズの記録は、<strong>自動でサーバーにも保存</strong>されます。あなた専用のキーで保管されるので、他の人のデータと混ざりません。新しい個人キーはブラウザの安全な乱数機能で自動発行されます。</p>
                 <ol class="sync-steps">
-                  <li><strong>ホーム画面に追加して使う</strong>：このページを「ホーム画面に追加」するとワンタップで起動でき、通常のブラウザ利用より端末内データが消えにくくなります。ただし、サイトデータ消去や機種変更後の復元には個人リンクまたはJSONバックアップが必要です。個人リンクは公開せず、自分だけが開ける安全な場所へ保管してください。</li>
-                  <li><strong>別の端末で続ける</strong>：引き継ぎコード（下の「新方式へ移行」で発行）を使うのがおすすめです。従来の個人リンクでも引き継げます。</li>
+                  <li><strong>ホーム画面に追加して使う</strong>：このページを「ホーム画面に追加」するとワンタップで起動でき、通常のブラウザ利用より端末内データが消えにくくなります。ただし、<span data-personal-link="ok">サイトデータ消去や機種変更後の復元には個人リンクまたはJSONバックアップが必要です。個人リンクは公開せず、自分だけが開ける安全な場所へ保管してください。</span><span data-personal-link="stale" hidden>サイトデータ消去や機種変更後の復元には引き継ぎコードまたはJSONバックアップが必要です。コードは公開せず、自分だけが開ける安全な場所へ保管してください。</span></li>
+                  <li><strong>別の端末で続ける</strong>：引き継ぎコード（下の「新方式へ移行」で発行）を使うのがおすすめです。<span data-personal-link="ok">従来の個人リンクでも引き継げます。</span></li>
                 </ol>
               </details>
               <details class="sync-detail-more" data-sync-identity-ui="v2-native" hidden>
@@ -7239,7 +7239,7 @@ accurate 正確な"
                 <p>追加した単語とクイズの記録は、<strong>自動でサーバーにも保存</strong>されます。秘密の引き継ぎコードで他の人のデータと分離されています。</p>
                 <ol class="sync-steps">
                   <li><strong>引き継ぎコードを保管する</strong>：サイトデータ消去や機種変更に備え、下のコードを「テキストで保存」するか、JSONバックアップへ含めて安全な場所へ保管してください。</li>
-                  <li><strong>別の端末で続ける</strong>：別端末の「別の端末で引き継ぎコードを使う」へコードを貼り付けると、同じデータに合流できます。コードは自分だけの秘密にしてください。</li>
+                  <li><strong>別の端末で続ける</strong>：別端末の「別の端末で引き継ぎコードを使う」へコードを貼り付けると、同じデータに切り替わります。コードは自分だけの秘密にしてください。</li>
                 </ol>
               </details>
               <p id="syncKeySecurityWarning" class="sync-status is-error" role="alert" hidden>
@@ -7268,8 +7268,8 @@ accurate 正確な"
                     <button id="syncV2CreateButton" class="ghost" type="button">新方式（V2）で発行</button>
                   </div>
                   <div data-sync-v2-state="migrated" hidden>
-                    <h3>引き継ぎコードで他の端末と合流</h3>
-                    <p>この端末は、秘密をURLに載せない引き継ぎコードで同期しています。下のコードを安全に保管し、別の端末で同じデータへ合流するときに使ってください。</p>
+                    <h3>引き継ぎコードで他の端末と同じデータを使う</h3>
+                    <p>この端末は、秘密をURLに載せない引き継ぎコードで同期しています。下のコードを安全に保管し、別の端末を同じデータに切り替えるときに使ってください。</p>
                   </div>
                   <div id="syncV2CredentialPanel" class="sync-v2-code-panel" hidden>
                     <p><strong>引き継ぎコード</strong></p>
@@ -7298,7 +7298,7 @@ accurate 正確な"
                       <details class="sync-v2-notice-details">
                         <summary>理由と対処を見る</summary>
                         <p id="syncV2VaultNotice" hidden>
-                          <strong>コードが新しくなっています。</strong>APIキーの同期を有効にしたときに、この端末で暗号鍵を作りました。以前に保存したコードにはこの鍵が入っていないため、同期済みのAPIキーを復号できません。<small>単語データは個人リンクからも取り出せますが、APIキーの復号にはこの新しいコードが必要です。</small>
+                          <strong>コードが新しくなっています。</strong>APIキーの同期を有効にしたときに、この端末で暗号鍵を作りました。以前に保存したコードにはこの鍵が入っていないため、同期済みのAPIキーを復号できません。<small><span data-personal-link="ok">単語データは個人リンクからも取り出せますが、</span>APIキーの復号にはこの新しいコードが必要です。</small>
                         </p>
                         <p id="syncV2RecoveryNotice" hidden>
                           <strong>まだ端末の外に保存されていません。</strong>サイトデータの消去や機種変更でこの端末の中身が失われると、コードが無ければ復旧できません。「パスワードに保存」（iPhoneのパスワードに控える）か「テキストで保存」、または「JSONを書き出す」で引き継ぎコードを含めて保管してください。<small>コピーだけでは、貼り付け先が残っている保証がないため注意は消えません。</small>
@@ -7336,19 +7336,19 @@ accurate 正確な"
                         placeholder="wr_….wk_…（.wv_…）を貼り付け"
                         aria-label="新方式の引き継ぎコード"
                       />
-                      <button id="syncV2JoinButton" class="secondary" type="button">このコードで合流</button>
+                      <button id="syncV2JoinButton" class="secondary" type="button">このコードのデータに切り替える</button>
                     </form>
                   </div>
                   <p id="syncV2Status" class="sync-status" role="status" aria-live="polite"></p>
                   <button id="syncV2UndoButton" class="ghost mini sync-v2-undo" type="button" hidden>
-                    元に戻す（合流前の状態に戻す）
+                    元に戻す（切り替え前の状態に戻す）
                   </button>
                 </div>
               </details>
               <details class="sync-fix sync-legacy-tools" data-sync-identity-ui="legacy">
                 <summary>旧方式（個人キー・個人リンク）の操作</summary>
                 <div class="sync-fix-body">
-                  <p class="settings-desc">以前からの引き継ぎ方法です。個人リンクにはあなたの個人キーが含まれるため、共有には使わないでください。</p>
+                  <p class="settings-desc"><span data-personal-link="ok">以前からの引き継ぎ方法です。</span><span data-personal-link="stale" hidden>今のデータは、ここからは引き継げません。引き継ぎコードを使ってください。</span>個人リンクにはあなたの個人キーが含まれるため、共有には使わないでください。</p>
                   <div class="sync-controls" data-sync-identity-ui="legacy">
                     <label class="sync-field">
                       あなたの個人キー
@@ -7359,20 +7359,20 @@ accurate 正確な"
                     </label>
                     <button id="syncCopyLinkButton" class="secondary danger" type="button" title="このページのリンク（個人キー入り）をクリップボードにコピーします。別の端末で開くと同じデータになります。自分以外には渡さないでください。">個人リンクをコピー</button>
                     <button id="syncPullButton" class="secondary" type="button" title="サーバーから最新のデータを取得して、この端末に反映します。">今すぐ読み込む</button>
-                    <button id="syncNewKeyButton" class="ghost" type="button" title="新しい個人キーを発行し、今のデータをそのまま引き継ぎます。">新しい個人キーを発行</button>
+                    <button id="syncNewKeyButton" data-sync-v2-state="unmigrated" class="ghost" type="button" title="新しい個人キーを発行し、今のデータをそのまま引き継ぎます。">新しい個人キーを発行</button>
                   </div>
                   <p class="settings-desc" data-sync-identity-ui="legacy">
-                    <strong>個人リンクをコピー</strong>＝このページのリンクをコピー（別端末で開くと同じデータに）。
+                    <span data-personal-link="ok"><strong>個人リンクをコピー</strong>＝このページのリンクをコピー（別端末で開くと同じデータに）。</span>
                     <strong>今すぐ読み込む</strong>＝サーバーの最新をこの端末に取り込み。どちらも現在の単語は消えません。
                   </p>
-                  <p class="settings-desc" data-sync-identity-ui="legacy">
+                  <p class="settings-desc" data-sync-identity-ui="legacy" data-sync-v2-state="unmigrated">
                     <strong>新しい個人キーを発行</strong>＝キーが他人に知られたときに使います。
                     今の単語と成績はそのまま新しいキーへ引き継がれ、消えません。ただし
                     <strong>古いリンクを知っている人は、切り替え時点までのデータを引き続き見られます</strong>
                     （サーバー上の古い保存分は残るため）。<strong>他の端末は古いキーのまま</strong>なので、
                     新しい個人リンクを開き直してください。
                   </p>
-                  <details class="sync-fix" data-sync-identity-ui="legacy">
+                  <details class="sync-fix" data-sync-identity-ui="legacy" data-sync-v2-state="unmigrated">
                     <summary>別の端末と同じキーで同期（キーを貼り付け）</summary>
                     <div class="sync-fix-body">
                       <p>
@@ -7420,11 +7420,11 @@ accurate 正確な"
                 <summary>端末ごとに単語が違うとき（手動で揃える）</summary>
                 <div class="sync-fix-body">
                   <p data-sync-identity-ui="legacy">
-                    同じ個人リンクなのに端末で内容が食い違うときは、<strong>どちらかを「正しい方」に決めて</strong>揃えます。
+                    <span data-personal-link="ok">同じ個人リンクなのに</span><span data-personal-link="stale" hidden>同じ引き継ぎコードを使っているのに</span>端末で内容が食い違うときは、<strong>どちらかを「正しい方」に決めて</strong>揃えます。
                     （例：片方で削除した単語が、もう片方から戻ってきてしまう場合など）
                   </p>
                   <p data-sync-identity-ui="v2-native" hidden>
-                    同じ引き継ぎコードで合流した端末の内容が食い違うときは、<strong>どちらかを「正しい方」に決めて</strong>揃えます。
+                    同じ引き継ぎコードを使う端末の内容が食い違うときは、<strong>どちらかを「正しい方」に決めて</strong>揃えます。
                   </p>
                   <div class="sync-fix-actions">
                     <button id="syncForcePushButton" class="secondary" type="button">この端末を正にする（送信）</button>
@@ -7474,7 +7474,7 @@ accurate 正確な"
             <div class="settings-section-body">
               <ul class="usage-steps">
                 <li data-sync-identity-ui="legacy">単語と成績は、このアプリ専用のサーバー領域に<strong>あなたの個人キー</strong>と紐づけて保存されます。他の人のデータとは分離されており、キーを知らない人には見えません。</li>
-                <li data-sync-identity-ui="legacy">逆に、<strong>個人キー（＝個人リンク）を知っている人はデータを読み書きできます</strong>。「個人リンクをコピー」で得られるリンクにはこのキーが含まれるため、他人に教えたり公開の場に貼ったりしないでください。</li>
+                <li data-sync-identity-ui="legacy"><span data-personal-link="ok">逆に、<strong>個人キー（＝個人リンク）を知っている人はデータを読み書きできます</strong>。「個人リンクをコピー」で得られるリンクにはこのキーが含まれるため、他人に教えたり公開の場に貼ったりしないでください。</span><span data-personal-link="stale" hidden><strong>引き継ぎコードを知っている人はデータを読み書きできます</strong>。以前の個人リンクを知っている人も、切り替え前の保存分を読み書きできます。どちらも他人に教えたり公開の場に貼ったりしないでください。</span></li>
                 <li data-sync-identity-ui="v2-native" hidden>単語と成績は、このアプリ専用のサーバー領域に保存されます。他の人のデータとは分離され、秘密の引き継ぎコードで保護されます。</li>
                 <li data-sync-identity-ui="v2-native" hidden><strong>引き継ぎコードを知っている人はデータを読み書きできます</strong>。コードはURLには含まれませんが、他人に教えたり公開の場に貼ったりしないでください。</li>
                 <li><strong>外部辞書への通信：</strong>候補の確認・編集中と保存後に、未判定のCEFR・品詞を補うため英単語だけをDatamuseへ送ります。「詳しく」で辞書情報を開いた際は英単語をDatamuse・dictionaryapi.dev（応答しないときは予備の freedictionaryapi.com・en.wiktionary.org）へ、語源は en.wiktionary.org へ英単語を送り、取得した英文の和訳をGoogle翻訳・MyMemoryへ送る場合があります。個人キー・成績・単語帳全体はこれらのサービスへ送りません。</li>
@@ -7528,8 +7528,8 @@ accurate 正確な"
                 <li><strong>クイズ</strong>：保存した単語で意味の4択クイズ。出題する<strong>単語帳</strong>と<strong>範囲（番号）</strong>を選べます（「範囲」ボタンで指定。未指定は全部）。</li>
                 <li><strong>保存した単語</strong>：一覧・検索（単語/意味の両方向）・番号で範囲選択し、選んだ単語をまとめて出題・削除できます。</li>
                 <li><strong>設定</strong>：「バックアップと書き出し」の「JSONを書き出す」から単語・成績・単語帳を書き出せます。</li>
-                <li data-sync-identity-ui="legacy"><strong>同期・引き継ぎ</strong>：データは自動でサーバー保存。別端末で使うには、設定の「データの保存・引き継ぎ」にある引き継ぎコードを使うのがおすすめです（従来の個人リンクも使えます）。端末で内容がずれたら「端末ごとに単語が違うとき」で手動修復。</li>
-                <li data-sync-identity-ui="v2-native" hidden><strong>同期・引き継ぎ</strong>：データは自動でサーバー保存。別端末では、設定の「🔑 引き継ぎコード（おすすめの引き継ぎ方法）」にある引き継ぎコードで合流します。</li>
+                <li data-sync-identity-ui="legacy"><strong>同期・引き継ぎ</strong>：データは自動でサーバー保存。<span data-personal-link="ok">別端末で使うには「<strong>個人リンクをコピー</strong>」して、その端末でリンクを開きます。</span><span data-personal-link="stale" hidden>別端末では、設定の「🔑 引き継ぎコード（おすすめの引き継ぎ方法）」にある引き継ぎコードで切り替えます。</span>端末で内容がずれたら「端末ごとに単語が違うとき」で手動修復。</li>
+                <li data-sync-identity-ui="v2-native" hidden><strong>同期・引き継ぎ</strong>：データは自動でサーバー保存。別端末では、設定の「🔑 引き継ぎコード（おすすめの引き継ぎ方法）」にある引き継ぎコードで切り替えます。</li>
               </ol>
               <div class="usage-ocr">
                 <p class="ocr-notice">
@@ -7596,7 +7596,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.7.0</span>
+        <span class="app-footer-version">バージョン 1.7.1</span>
         <span class="app-footer-note">
           新しい版が出ると画面でお知らせします。出ないときは、アプリを一度終了して開き直してください。
         </span>
@@ -7656,7 +7656,7 @@ accurate 正確な"
               <ul class="recovery-prompt-list">
                 <li><strong>引き継ぎコード</strong>を控えている（テキスト・JSON・iPhoneのパスワード）→「以前のデータを引き継ぐ」から貼り付けるか、入力欄でパスワードの自動入力を使います。</li>
                 <li><strong>同期していた別の端末</strong>がある → その端末の設定で引き継ぎコードを表示し、この端末に入力します。</li>
-                <li><strong>個人リンク</strong>（…?w=… のURL）をブックマーク等に残している → そのリンクを開き直します。</li>
+                <li data-personal-link="ok"><strong>個人リンク</strong>（…?w=… のURL）をブックマーク等に残している → そのリンクを開き直します。</li>
               </ul>
               <p>
                 <strong>別の端末に単語が残っている方へ：この端末の新しいコードを別端末に入れる（逆向き）と、別端末の単語も消えるので、しないでください。</strong>
@@ -7790,7 +7790,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.7.0";
+  const APP_REV = "1.7.1";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -21971,6 +21971,10 @@ async function syncRequest(method, body = null, requestOptions = {}) {
       timeoutError.syncTimeout = true;
       throw timeoutError;
     }
+    // fetch の通信失敗は TypeError で、文がブラウザごとの英語になる。
+    if (error?.name === "TypeError") {
+      throw new Error("通信できませんでした。変更はこの端末に保存されています。通信を確かめて、もう一度お試しください。");
+    }
     throw error;
   } finally {
     window.clearTimeout(timeout);
@@ -22394,6 +22398,11 @@ function refreshAiKeySyncToggleVisibility() {
   if (shouldShow !== shown) renderAiKeyFields();
 }
 
+// 個人リンクは旧キーの保存先を指す。移行（upgrade）した部屋だけが旧キーと同じデータ。
+function personalLinkIsStale(active) {
+  return Boolean(active) && active.origin !== "upgrade";
+}
+
 function renderV2CredentialUi() {
   refreshAiKeySyncToggleVisibility();
   const credential = readV2Credential();
@@ -22402,7 +22411,7 @@ function renderV2CredentialUi() {
   if (elements.syncV2TransferCode) elements.syncV2TransferCode.value = v2TransferCode(active);
   if (elements.syncV2CredentialWarning) {
     elements.syncV2CredentialWarning.textContent = active?.origin === "upgrade"
-      ? "このコードは他の端末で合流するときに使います。紛失しても、これまでの個人リンクからは引き続きアクセスできますが、再発行はできないので保管を推奨します。"
+      ? "このコードは他の端末を同じデータに切り替えるときに使います。紛失しても、これまでの個人リンクからは引き続きアクセスできますが、再発行はできないので保管を推奨します。"
       : "このコードが唯一のアクセス手段です。紛失するとデータを復旧できません。必ず保管してください。";
   }
   if (elements.exportV2CredentialOption) {
@@ -22424,6 +22433,15 @@ function renderV2CredentialUi() {
   document.querySelectorAll('[data-sync-v2-state="migrated"]').forEach((element) => {
     element.hidden = !active;
   });
+  const linkIsStale = personalLinkIsStale(active);
+  if (elements.syncCopyLinkButton) elements.syncCopyLinkButton.hidden = linkIsStale;
+  document.querySelectorAll('[data-personal-link="ok"]').forEach((element) => {
+    element.hidden = linkIsStale;
+  });
+  document.querySelectorAll('[data-personal-link="stale"]').forEach((element) => {
+    element.hidden = !linkIsStale;
+  });
+  if (active && elements.syncKeySecurityWarning) elements.syncKeySecurityWarning.hidden = true;
   renderV2RecoveryNotice();
 }
 
@@ -22572,7 +22590,7 @@ async function upgradeToV2() {
       if (response.status === 409 && data?.code === "already-upgraded") {
         removePendingV2Credential(credential.roomId);
         renderV2CredentialUi();
-        setV2Status("他の端末で移行済みです。引き継ぎコードで合流してください。", "error");
+        setV2Status("他の端末で移行済みです。引き継ぎコードで切り替えてください。", "error");
         return;
       }
       if (response.status === 409 && data?.code === "room-taken") {
@@ -22701,7 +22719,7 @@ async function joinV2Room() {
     return;
   }
   if (!syncServerAvailable()) {
-    setV2Status("引き継ぎコードでの合流には、https の同期ページから開く必要があります。", "error");
+    setV2Status("引き継ぎコードでの切り替えには、https の同期ページから開く必要があります。", "error");
     return;
   }
   const currentActive = getActiveV2Credential();
@@ -22715,13 +22733,21 @@ async function joinV2Room() {
     currentActive.vaultKey
       ? { ...parsedCredential, vaultKey: currentActive.vaultKey }
       : parsedCredential;
-  if (currentActive && currentActive.roomId !== credential.roomId) {
+  // 切り替えるとこの端末の単語は置き換わる。資格情報が無くても、単語があれば確認する。
+  const wordCount = appState.words.length;
+  const sameRoom = currentActive?.roomId === credential.roomId;
+  // 同じ部屋でも、まだ送れていない変更はサーバーの内容への置き換えで消えうる。
+  if (currentActive ? !sameRoom || hasUnsentSyncChanges() : wordCount > 0) {
     const confirmed =
       v2JoinConfirm.roomId === credential.roomId && Date.now() - v2JoinConfirm.at < 30000;
     if (!confirmed) {
       v2JoinConfirm = { roomId: credential.roomId, at: Date.now() };
       setV2Status(
-        "この端末はすでに別の引き継ぎコードのデータと同期しています。現在の引き継ぎコードを控えたうえで、30秒以内にもう一度「このコードで合流」を押すと切り替えます。",
+        (sameRoom
+          ? "まだ送れていない変更（単語や解答）があります。切り替えるとサーバーの内容に置き換わり、消えることがあります。"
+          : (currentActive ? "この端末はすでに別の引き継ぎコードのデータと同期しています。現在の引き継ぎコードを控えてください。" : "") +
+            (wordCount ? `この端末の${wordCount}語は、コード側の内容に置き換わります（まとめられません）。` : "")) +
+          "30秒以内にもう一度押すと切り替えます。",
         "error",
       );
       return;
@@ -22763,7 +22789,7 @@ async function adoptV2Room(credential, { onBeforeReplace } = {}) {
       response.status !== 200 ||
       !validSyncGetResponse(data, null, credential.roomId)
     ) {
-      let joinFailMessage = "同期先の応答を安全に確認できなかったため、合流しませんでした。";
+      let joinFailMessage = "同期先の応答を安全に確認できなかったため、切り替えませんでした。";
       if (response.status === 403) {
         joinFailMessage = "引き継ぎコードを確認できませんでした。コード全体をもう一度確認してください。";
       } else if (response.status === 429) {
@@ -22775,7 +22801,7 @@ async function adoptV2Room(credential, { onBeforeReplace } = {}) {
 
     if (!onBeforeReplace && syncState.pushTimer && !(await flushPendingSyncPushBeforeSwitch())) return;
     if (!onBeforeReplace && (syncTargetChangedElsewhere() || readV2Credential()?.roomId !== previous.credential?.roomId)) {
-      setV2Status("別のタブで同期先が変わったため、合流しませんでした。このページを再読み込みしてから、もう一度お試しください。", "error");
+      setV2Status("別のタブで同期先が変わったため、切り替えませんでした。このページを再読み込みしてから、もう一度お試しください。", "error");
       return;
     }
     // 置換前のこの端末の内容を「元に戻す」へ退避する（サーバー内容での置き換えと同じ保護。
@@ -22812,12 +22838,12 @@ async function adoptV2Room(credential, { onBeforeReplace } = {}) {
     // 起動時の「単語を追加すると…」などが次の同期まで残らないようにする。
     setSyncStatus("✓ 引き継ぎコードの同期先とそろいました。", "live");
     setV2Status(
-      `✓ 引き継ぎコードのデータに合流しました（${appState.words.length}語）。合流前のこの端末には ${localWordCount}語 がありました。`,
+      `✓ 引き継ぎコードのデータに切り替えました（${appState.words.length}語）。切り替え前のこの端末には ${localWordCount}語 がありました。`,
       "live",
     );
     return active;
   } catch {
-    setV2Status("合流を完了できませんでした。元の同期設定は変更していません。", "error");
+    setV2Status("切り替えを完了できませんでした。元の同期設定は変更していません。", "error");
   } finally {
     setV2Busy(false);
   }
@@ -23826,7 +23852,7 @@ async function recoverWithPasskey() {
       // 復旧先への保存は済んだのに、この端末の切り替え（資格情報の保存）ができなかった。
       passkeyRecoveredCode = `${roomId}.${recovered.secret}`;
       setPasskeyStatus(
-        "サーバーへの保存は済みましたが、この端末の切り替えに失敗しました。引き継ぎコードで合流してください（下の「復旧先の引き継ぎコードを表示」）。",
+        "サーバーへの保存は済みましたが、この端末の切り替えに失敗しました。引き継ぎコードで切り替えてください（下の「復旧先の引き継ぎコードを表示」）。",
         "error",
       );
     } else if (result.value === "cancel") {
@@ -24152,7 +24178,7 @@ function buildPasskeySection() {
   on("show-code", () => {
     const code = section.querySelector('[data-passkey="code"]');
     if (!code || !passkeyRecoveredCode) return;
-    code.textContent = `復旧先の引き継ぎコード: ${passkeyRecoveredCode}（「別の端末で引き継ぎコードを使う」に貼り付けて合流してください。他人に見せないでください）`;
+    code.textContent = `復旧先の引き継ぎコード: ${passkeyRecoveredCode}（「別の端末で引き継ぎコードを使う」に貼り付けて切り替えてください。他人に見せないでください）`;
     code.hidden = false;
   });
   on("backup-export", async () => {
@@ -24954,7 +24980,9 @@ async function connectWordsnapSync(options = {}) {
       await pushWordsnapState({ force: true, manual: !options.silent });
     } else {
       markSyncedThrough(dirtyGen, persistEditGen);
-      setSyncStatus("✓ サーバーに保存済み（機種変更に備え、個人リンクまたはJSONを安全に保管してください）", "live");
+      setSyncStatus(personalLinkIsStale(getActiveV2Credential())
+        ? "✓ サーバーに保存済み（機種変更に備え、引き継ぎコードまたはJSONを安全に保管してください）"
+        : "✓ サーバーに保存済み（機種変更に備え、個人リンクまたはJSONを安全に保管してください）", "live");
     }
   } catch (error) {
     if (isStaleSyncError(error)) return; // キー切替で破棄された応答は無視（finallyでbusyのみ解除）
@@ -25251,8 +25279,12 @@ async function pullWordsnapState(options = {}) {
     }
     const remoteRev = Number(remote.stateRev) || 0;
     let changed = false;
-    let needsPush = !options.silent && !remote.state;
-    if (!options.silent && remote.state) {
+    const reconnected = !syncState.connected;
+    const identityPending = typeof confusionIdentityPending !== "undefined" && confusionIdentityPending;
+    // 一度も読めていない接続（起動時の失敗）は、前回から残る端末だけの変更も手動同期と同じく比べて送る。
+    const compare = !options.silent || (reconnected && !syncState.rev && !identityPending);
+    let needsPush = compare && !remote.state;
+    if (compare && remote.state) {
       // 手動同期では端末に変化がなくても、サーバーに足りない変更があれば送る。
       const beforeSignature = stateSignature(appState);
       const normalizedRemote = normalizeState(remote.state);
@@ -25268,11 +25300,9 @@ async function pullWordsnapState(options = {}) {
     // サーバーの revision を正として採用する（巻き戻りにも追従できるよう Math.max にしない）。
     // 未変更応答なら remoteRev は現在値と同じなので影響はない。
     syncState.rev = remoteRev;
-    const reconnected = !syncState.connected;
     syncState.connected = true;
-    const identityPending = typeof confusionIdentityPending !== "undefined" && confusionIdentityPending;
-    // 全体を突き合わせたのは手動の読み込みだけ。定期取得の「変化なし」は照合ではない。
-    if (!options.silent && remote.state && !needsPush && !identityPending) markSyncedThrough(dirtyGen, persistEditGen);
+    // 全体を突き合わせたとき（compare）だけ。定期取得の「変化なし」は照合ではない。
+    if (compare && remote.state && !needsPush && !identityPending) markSyncedThrough(dirtyGen, persistEditGen);
     if (!options.silent && identityPending) {
       setSyncStatus("サーバーから読み込みましたが、この端末の変更はまだ送っていません。");
     } else if (needsPush) {
@@ -25281,7 +25311,8 @@ async function pullWordsnapState(options = {}) {
                !syncState.pushTimer && !syncState.retryTimer && !syncState.pushing) {
       // 取得失敗中に発火して送れなかった予約を、編集世代を進めずに立て直す。
       reserveSyncPush();
-    } else if (!options.silent) {
+    } else if (!options.silent || (reconnected && !identityPending && syncState.dirtyGen <= syncState.syncedGen)) {
+      // 復帰できたら「未同期」とエラー文を消す。
       setSyncStatus("✓ サーバーに保存済み（最新です）", "live");
     }
     return changed;
@@ -25514,6 +25545,7 @@ async function restoreFromRevision(rev) {
   window.clearTimeout(syncState.pushTimer);
   syncState.pushTimer = 0;
   syncState.pushQueued = false;
+  let replaced = false;
   try {
     const remote = await syncRequest("GET", null, { revision: rev });
     // 取得を待つ間に保存（取り込み等）が始まっていたら、ここで置き換えると保存失敗の取り消しで戻されるので中止する。
@@ -25524,13 +25556,17 @@ async function restoreFromRevision(rev) {
     }
     const localSnapshot = snapshotState();
     syncState.connected = true;
+    // 戻した語が、ほかの端末に残る削除記録で次の同期のときに消えないようにする。
+    const restored = consolidateSameNameDecks(normalizeState(remote.state));
+    reviveRestoredWords(restored, appState.deletions, buildDeckIdRemap(appState.decks || [], restored.decks));
     syncState.applyingRemote = true;
     try {
-      appState = normalizeState(remote.state);
+      appState = restored;
       invalidatePersonalFactorCache();
       currentQuiz = null;
       selectedIds.clear();
       persistAppState();
+      replaced = true;
     } finally {
       syncState.applyingRemote = false;
     }
@@ -25549,7 +25585,11 @@ async function restoreFromRevision(rev) {
   } catch (error) {
     if (isStaleSyncError(error)) return;
     syncState.connected = false;
-    const message = error.message || "過去の版への復元に失敗しました。";
+    // 端末は置き換え済み。未送信の印を残し、次につながったときに送る。
+    if (replaced) scheduleSyncPush();
+    const message = replaced
+      ? "この端末は戻しました。サーバーへは、つながったときに送ります。"
+      : error.message || "過去の版への復元に失敗しました。";
     setRestoreHistoryStatus(message);
     setSyncStatus(message, "error");
   } finally {
@@ -25576,7 +25616,9 @@ function isModernPrivateKey(id) {
 
 function updateSyncKeySecurityWarning(id = syncRequestRoute().legacyId) {
   if (!elements.syncKeySecurityWarning) return;
-  if (syncRequestRoute().isV2Native) {
+  const route = syncRequestRoute();
+  // 新方式の利用者には「新しい個人キーを発行」が無いので、勧めない。
+  if (syncRequestRoute().isV2Native || route.isV2) {
     elements.syncKeySecurityWarning.hidden = true;
     return;
   }
@@ -25836,6 +25878,19 @@ async function switchNativeV2ToForeignLegacy(foreignId, expectedRoomId) {
   }
 }
 
+// 新方式の資格情報があると送受信は常にその部屋へ行くので、旧方式のキーの切り替えは効かない。何も変えずに断る。
+function blockLegacySwitchWhileV2() {
+  if (!getActiveV2Credential()) return false;
+  const message = "新方式で同期中のため、個人キーの切り替えは使えません。引き継ぎコードを使ってください。";
+  setSyncStatus(message, "error");
+  // 同期の表示は設定の中にしか無いので、共有リンクのバナーにも出す。
+  if (elements.syncSwitchWarning) {
+    elements.syncSwitchWarning.textContent = message;
+    elements.syncSwitchWarning.hidden = false;
+  }
+  return true;
+}
+
 // 【他人の共有リンク対策】URLの ?w= が保存済みキーと異なるときに出す確認バナー。
 // window.confirm はiOSのホーム画面起動で固まるため、非ブロッキングのバナーで確認する。
 // 確認するまでは元のキーのまま同期し、リンク先のキーへは一切送信しない。
@@ -25845,6 +25900,9 @@ function showSyncSwitchConfirm(foreignId, ownId) {
   const nativeIdentity = syncRequestRoute();
   const retireRoomId = nativeIdentity.isV2Native ? nativeIdentity.roomId : "";
   banner.hidden = false;
+  if (elements.syncSwitchAdoptButton && !nativeIdentity.isV2Native && blockLegacySwitchWhileV2()) {
+    elements.syncSwitchAdoptButton.hidden = true;
+  }
   elements.syncSwitchAdoptButton?.addEventListener("click", async () => {
     // ローカル表示をリンク先の内容で置き換える破壊的操作なので、2段階タップで確定する
     if (!armDangerButton(elements.syncSwitchAdoptButton, "もう一度押すと切り替え")) return;
@@ -25884,6 +25942,7 @@ async function issueNewSyncId() {
     haltSyncForForeignTarget();
     return;
   }
+  if (blockLegacySwitchWhileV2()) return;
   // 新しい保管場所への保存に失敗したときも他端末と同じ場所へ戻れるよう、
   // 切り替え前のキーとリビジョンを退避してから発行処理を始める。
   // キーの切り替えを読み込んでいる途中なら、読み込めていないそのキーではなく、切り替え前のキーを戻り先にする。
@@ -25977,6 +26036,7 @@ async function adoptForeignSyncId(newId) {
     haltSyncForForeignTarget();
     return "pending";
   }
+  if (blockLegacySwitchWhileV2()) return "pending";
   // 送信を待っている間に別の操作が出した警告は、今回の操作では確認済みにならない。
   const warning = syncSwitchWarningFor(newId);
   if (hasUnsentSyncChanges() && !(await flushPendingSyncPushBeforeSwitch())) return;
@@ -26458,8 +26518,8 @@ function startSyncForFirstWord() {
   if (!syncState.connected && Date.now() < (syncState.storageFull?.until || 0)) return;
   awaitingFirstWord = false;
   if (syncState.connected) {
-    // 手動の作成・合流を待つ間に保存した分を送る。
-    scheduleSyncPush();
+    // 手動の作成・合流を待つ間に保存した分を送る。送り終えていれば何もしない。
+    if (syncState.dirtyGen > syncState.syncedGen) scheduleSyncPush();
     return;
   }
   return bootstrapNewUserIdentity({ foreignSyncId: "", identityDecisionDeferred: false })
@@ -26654,6 +26714,10 @@ function initWordsnapSync() {
     setSyncStatus("合流せず、サーバーの内容のまま使います（切り替え前の単語は送信していません）。");
   });
   elements.syncCopyLinkButton?.addEventListener("click", async () => {
+    if (personalLinkIsStale(getActiveV2Credential())) {
+      setSyncStatus("個人リンクでは今のデータを引き継げません。引き継ぎコードを使ってください。", "error");
+      return;
+    }
     rememberSyncIdInUrl(syncRequestRoute().legacyId);
     const button = elements.syncCopyLinkButton;
     const showCopyResult = (label) => {
@@ -26690,7 +26754,9 @@ function initWordsnapSync() {
   // 別端末の変更を素早く取り込むため、アプリに戻ってきたタイミングで毎回サーバーから読む。
   // モバイルでは window の focus が発火しないことがあるので、visibilitychange / pageshow も使う。
   const pullIfConnected = () => {
-    if (!syncState.connected) return;
+    if (!syncRequestRoute().expectedSyncId || !syncServerAvailable()) return;
+    // 取得に一度失敗しても戻る。接続処理中の二重取得と、合流を止めている間の自動合流はしない。
+    if (!syncState.connected && (syncState.busy || confusionIdentityPending)) return;
     if (!document.hidden && !syncState.pollTimer) startSyncPolling();
     pullWordsnapState({ silent: true });
   };
@@ -26744,6 +26810,9 @@ function initWordsnapSync() {
     if (!syncRequestRoute().expectedSyncId || !syncServerAvailable()) return;
     try {
       const changed = await pullWordsnapState({ silent: true });
+      // オフラインで起動した端末は定期取得が始まっていない（二重起動は startSyncPolling が防ぐ）。
+      // 復帰直後は通信がまだ通らないことがあるので、取得の成否は問わない。
+      if (!syncState.adoptInFlight && !confusionIdentityPending && !syncTargetChangedElsewhere()) startSyncPolling();
       if (!changed) await pushWordsnapState({ force: true });
     } catch {
       // 失敗しても次のポーリング/保存時に再試行される
@@ -27075,28 +27144,8 @@ async function performUndoOnce() {
   const switching = Boolean(previous) && previous.credential?.roomId !== readV2Credential()?.roomId;
   if (switching && !(await prepareUndoSyncSwitch(previous.credential))) return;
   const restored = consolidateSameNameDecks(normalizeState(undoSnapshot));
-  // スナップショット取得後に付いた墓標（＝いま取り消した削除の記録）に復元語が負けないようにする。
-  // 墓標は別端末へ同期済みの可能性があるため、取り除くだけでは不十分で、
-  // restoreTrashWord と同じく復元する単語の追加時刻を現在に更新して復活を確定させる。
-  // 現在の墓標は、戻す状態の単語帳ID（強制取得・過去版復元のあとは別IDの同名単語帳になっている
-  // ことがある）へ読み替えてから突き合わせる。読み替えないと戻した語の墓標を見落とす。
   const remapDeck = buildDeckIdRemap((appState && appState.decks) || [], restored.decks);
-  const currentDeletions = Object.create(null);
-  for (const [rawKey, ts] of Object.entries((!switching && appState?.deletions) || {})) {
-    const key = remapDeletionKeyWith(rawKey, remapDeck);
-    currentDeletions[key] = Math.max(Number(currentDeletions[key] || 0), Number(ts || 0));
-  }
-  for (const word of restored.words) {
-    const keys = [deletionKeyForWord(word), normalizeTerm(word.term)]; // 新形式＋旧形式
-    let latest = 0;
-    for (const key of keys) {
-      const ts = Math.max(Number(currentDeletions[key] || 0), Number(restored.deletions[key] || 0));
-      if (!ts) continue;
-      latest = Math.max(latest, ts);
-      delete restored.deletions[key];
-    }
-    if (latest && latest >= wordAddedMs(word)) word.addedAt = revivedAddedAtIso(latest); // 墓標より新しい追加時刻にする
-  }
+  reviveRestoredWords(restored, (!switching && appState?.deletions) || {}, remapDeck);
   // 控えのあとに完全削除した、または同期で受け取った完全削除の記録を、取り消しで失わない。
   restored.trashPurges = mergeTrashPurges([restored.trashPurges, switching ? {} : appState?.trashPurges], remapDeck, Date.now());
   restored.trash = restored.trash.filter((entry) => !(restored.trashPurges[trashKeyForWord(entry.word)] >= entry.deletedAt));
@@ -27163,8 +27212,8 @@ async function performUndoOnce() {
   if (switching) {
     resumeAfterUndoSyncSwitch();
     setV2Status(syncRequestRoute().expectedSyncId
-      ? "合流前の内容と同期先に戻しました。"
-      : "合流前の内容に戻しました。合流先とはつながっていません。");
+      ? "切り替え前の内容と同期先に戻しました。"
+      : "切り替え前の内容に戻しました。切り替え先とはつながっていません。");
   }
 }
 
@@ -27350,6 +27399,29 @@ function reviveAgainstDeletion(word, deletions = appState.deletions || {}) {
   }
   if (found && latest >= wordAddedMs(word)) word.addedAt = revivedAddedAtIso(latest);
   return found;
+}
+
+// 控えや過去の版へ戻すとき、あとで付いた墓標（削除の記録）に戻す語が負けないようにする。
+// 墓標は別端末へ同期済みかもしれないので、取り除くだけでは足りず、追加時刻を墓標より新しくする。
+// 現在の墓標は、戻す状態の単語帳ID（強制取得・過去版復元のあとは別IDの同名単語帳になっている
+// ことがある）へ読み替えてから突き合わせる。読み替えないと戻した語の墓標を見落とす。
+function reviveRestoredWords(restored, deletions, remapDeck) {
+  const currentDeletions = Object.create(null);
+  for (const [rawKey, ts] of Object.entries(deletions || {})) {
+    const key = remapDeletionKeyWith(rawKey, remapDeck);
+    currentDeletions[key] = Math.max(Number(currentDeletions[key] || 0), Number(ts || 0));
+  }
+  for (const word of restored.words) {
+    const keys = [deletionKeyForWord(word), normalizeTerm(word.term)]; // 新形式＋旧形式
+    let latest = 0;
+    for (const key of keys) {
+      const ts = Math.max(Number(currentDeletions[key] || 0), Number(restored.deletions[key] || 0));
+      if (!ts) continue;
+      latest = Math.max(latest, ts);
+      delete restored.deletions[key];
+    }
+    if (latest && latest >= wordAddedMs(word)) word.addedAt = revivedAddedAtIso(latest); // 墓標より新しい追加時刻にする
+  }
 }
 
 // 置換前の単語帳IDを、置換後の同じ単語帳（同じID、なければ正規化した名前が同じ。同名は先勝ち）
@@ -29726,7 +29798,7 @@ async function adoptAiSecretsFromState(state, expectedSyncId) {
         try {
           setStatus(
             "他の端末のAPIキーを復号できませんでした。端末ごとに別の暗号鍵ができています。"
-            + "どちらかの端末で引き継ぎコードを取り直し、もう一方でそのコードから合流し直すと揃います。",
+            + "どちらかの端末で引き継ぎコードを取り直し、もう一方でそのコードに切り替え直すと揃います。",
           );
         } catch {
           // 表示できなくても同期は続ける
@@ -39031,7 +39103,7 @@ function renderAiKeyFields() {
   const keySyncReady = Boolean(aiSecretSyncRoute());
   const keySyncUnavailableDesc =
     keySyncOn && activeV2Credential && !activeV2Credential.vaultKey
-      ? "この端末には暗号鍵がないため、APIキーは他の端末と同期されていません。APIキーを同期している他の端末で引き継ぎコードを取り直し、この端末でそのコードから合流し直してください。"
+      ? "この端末には暗号鍵がないため、APIキーは他の端末と同期されていません。APIキーを同期している他の端末で引き継ぎコードを取り直し、この端末でそのコードに切り替え直してください。"
       : "現在この端末では暗号化同期を利用できないため、APIキーは他の端末と同期されていません。";
   const storageDesc = keySyncReady
     ? "キーは暗号化してから他の端末と同期されます。復号に必要な鍵は引き継ぎコードの中だけにあり、WordBankのサーバーへは一度も送られません。"
@@ -41905,7 +41977,7 @@ function initServiceWorker() {
 function applyPrivateLinkNoindex() {
   try {
     const params = new URLSearchParams(window.location.search);
-    if (!(params.get("w") || params.get("wordsnap") || params.get("syncId"))) return;
+    if (!(params.get("w") || params.get("wordsnap") || params.get("syncId") || params.get("key"))) return;
     // 二重に足さない（起動経路が増えても1つだけ）
     if (document.querySelector('meta[name="robots"]')) return;
     const meta = document.createElement("meta");

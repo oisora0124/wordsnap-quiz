@@ -293,7 +293,7 @@ test("adoptV2Room: 合流に成功したら、同期の欄の「単語を追加�
   const ctx = adoptSandbox({ remoteState: REMOTE() });
   await ctx.adoptV2Room(CREDENTIAL);
   assert.deepEqual(ctx.calls.filter(([k]) => k === "syncStatus"), [["syncStatus", "✓ 引き継ぎコードの同期先とそろいました。", "live"]]);
-  assert.match(ctx.calls.filter(([k]) => k === "status").at(-1)[1], /合流しました/);
+  assert.match(ctx.calls.filter(([k]) => k === "status").at(-1)[1], /切り替えました/);
 });
 
 test("adoptV2Room: onBeforeReplace は置換前に必ず呼ばれ、null なら何も変えない", async () => {

@@ -215,6 +215,7 @@ function undoSandbox() {
     extractFunction("withdrawStaleUndo"),
     "let undoInFlight = false;",
     "async " + extractFunction("performUndo"),
+    extractFunction("reviveRestoredWords"),
     "async " + extractFunction("performUndoOnce"),
     "globalThis.__u = {" +
       " setState: (s) => { appState = s; }, getState: () => appState," +
@@ -426,6 +427,7 @@ function undoSyncSandbox() {
     ...["withdrawStaleUndo", "applyUndoCredential", "resumeAfterUndoSyncSwitch"].filter(has).map(extractFunction),
     ...["prepareUndoSyncSwitch"].filter(has).map((n) => "async " + extractFunction(n)),
     "async " + extractFunction("performUndo"),
+    extractFunction("reviveRestoredWords"),
     "async " + extractFunction("performUndoOnce"),
     "globalThis.__u = {" +
       " setState: (s) => { appState = s; }, getState: () => appState, snapshotState, offerUndo, performUndo, syncState," +
@@ -483,7 +485,7 @@ for (const reload of [false, true]) {
     assert.equal(u.info().awaitingFirstWord, true);
     assert.equal(u.info().claims, 0);
     assert.equal(u.syncState.v2Busy, false);
-    assert.match(u.status().at(-1), /合流先とはつながっていません/);
+    assert.match(u.status().at(-1), /切り替え先とはつながっていません/);
   });
 
   test(`元に戻す: 自分の部屋があれば、その資格情報に戻して rev=0${label}`, async () => {
@@ -2359,4 +2361,44 @@ test("元に戻す: 復旧の処理中は受け付けない", async () => {
   await u.performUndo();
   assert.equal(u.getState().words.length, 0);
   assert.equal(u.hasUndo(), true, "控えは残す");
+});
+
+test("過去の版の復元: 戻した単語は、削除記録を持つ別の端末と合流しても消えない", async () => {
+  const deleted = NOW - 1000;
+  const apple = W("a", "apple", "りんご", "d1", { addedAt: iso(NOW - 100000) });
+  const pear = W("p", "pear", "なし", "d1", { addedAt: iso(NOW - 100000) });
+  // 端末B: apple の削除を同期済み。復元する版の単語帳は、同名で別IDの d9
+  const deviceB = { decks: [{ id: "d1", name: "A" }], words: [pear], deletions: { "d1 apple": deleted }, trash: [] };
+  const revision = {
+    decks: [{ id: "d9", name: "A" }],
+    words: [{ ...apple, deckId: "d9" }, { ...pear, deckId: "d9" }],
+    deletions: {},
+    trash: [],
+  };
+  const pieces = [
+    ...COMMON,
+    "let appState = initial, sent, currentQuiz = null;",
+    "const elements = {}, selectedIds = new Set(), window = { clearTimeout() {} };",
+    "const syncState = {};",
+    "const syncRequestRoute = () => ({ expectedSyncId: 'room' }), syncServerAvailable = () => true;",
+    "const armDangerButton = () => true, isStaleSyncError = () => false;",
+    "const setSyncBusy = () => {}, setSyncStatus = () => {}, setRestoreHistoryStatus = () => {};",
+    "const bumpSyncRequestGen = () => {}, snapshotState = () => null, offerUndo = () => {}, scheduleSyncPush = () => {};",
+    "const persistAppState = () => {}, renderAll = () => {}, invalidatePersonalFactorCache = () => {}, recordVerifiedSync = () => {};",
+    "const syncRequest = async () => ({ state: revision });",
+    "const syncPutState = async () => { sent = JSON.parse(JSON.stringify(appState)); return { stateRev: 4 }; };",
+    extractFunction("mergeStreaks"),
+    extractFunction("mergeTrashEntries"),
+    extractFunction("mergeAppStates"),
+    extractFunction("reviveRestoredWords"),
+    "async " + extractFunction("restoreFromRevision"),
+    "globalThis.__t = { restoreFromRevision, mergeAppStates, sent: () => sent };",
+  ];
+  const sandbox = { initial: deviceB, revision, Date: class extends Date { static now() { return NOW; } } };
+  new Script(pieces.join("\n\n"), { filename: "data-core-restore.js" }).runInNewContext(sandbox);
+  await sandbox.__t.restoreFromRevision(2);
+  const terms = (state) => Array.from(state.words, (w) => w.term).sort();
+  const onB = sandbox.__t.mergeAppStates(deviceB, sandbox.__t.sent());
+  assert.deepEqual(terms(onB), ["apple", "pear"], "端末Bで消えない");
+  assert.deepEqual(terms(sandbox.__t.mergeAppStates(sandbox.__t.sent(), onB)), ["apple", "pear"], "端末Aへ戻っても消えない");
 });
