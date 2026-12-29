@@ -60,6 +60,7 @@ function makeAnnounce({
     },
     document: { activeElement: null, body: { classList: { add() {}, remove() {} } } },
     trackUsage: () => {},
+    syncModalState: () => {},
     HTMLElement: class {},
   };
   vm.runInNewContext(announceSource(), context);
