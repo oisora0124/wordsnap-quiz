@@ -1239,6 +1239,7 @@ function buildPrefetchSandbox(words) {
     "const localStorageStub = new Map();",
     "const localStorage = { getItem: (k) => localStorageStub.get(k) ?? null," +
       " setItem: (k, v) => localStorageStub.set(k, v), removeItem: (k) => localStorageStub.delete(k) };",
+    extractFunction("pickPosTag"),
     extractFunction("queueMetadataPrefetch"),
     `async ${extractFunction("runMetadataPrefetchBatch")}`,
     `const PREFETCH_ALL_KEY = ${JSON.stringify(html.match(/const PREFETCH_ALL_KEY = "([^"]+)"/)[1])};`,

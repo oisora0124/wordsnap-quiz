@@ -3007,6 +3007,21 @@ textarea:focus-visible {
   font-size: 0.78rem;
 }
 
+#deckNameForm:not([hidden]) {
+  margin-bottom: 14px;
+}
+
+#deckNameInput {
+  flex: 1 1 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0.62rem 0.7rem;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+}
+
 .sync-field input {
   width: 100%;
   padding: 0.62rem 0.7rem;
@@ -6907,6 +6922,12 @@ accurate 正確な"
           <button id="importCancelButton" class="ghost" type="button">キャンセル</button>
         </div>
         <div id="deckBar" class="deck-bar"></div>
+        <!-- 単語帳の追加・名前変更。deckBar は同期でも描き直すので、入力中の文字が消えないよう外に置く -->
+        <form id="deckNameForm" class="actions" hidden>
+          <input id="deckNameInput" type="text" aria-label="単語帳の名前" autocomplete="off" />
+          <button id="deckNameSubmit" class="secondary" type="button">決定</button>
+          <button id="deckNameCancel" class="ghost" type="button">やめる</button>
+        </form>
         <div id="deckStats" class="deck-stats" hidden></div>
         <!-- 一括選択・一括操作（全選択・番号で範囲選択・選んだ単語への操作）は普段使わないため折りたたみ。
              デフォルトは閉じており、開くと従来どおりの全機能が使える。中身のID・イベント委譲は変更していない。 -->
@@ -7596,7 +7617,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.7.1</span>
+        <span class="app-footer-version">バージョン 1.7.2</span>
         <span class="app-footer-note">
           新しい版が出ると画面でお知らせします。出ないときは、アプリを一度終了して開き直してください。
         </span>
@@ -7790,7 +7811,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.7.1";
+  const APP_REV = "1.7.2";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -18457,6 +18478,10 @@ const elements = {
   trashList: document.querySelector("#trashList"),
   trashEmptyButton: document.querySelector("#trashEmptyButton"),
   deckBar: document.querySelector("#deckBar"),
+  deckNameForm: document.querySelector("#deckNameForm"),
+  deckNameInput: document.querySelector("#deckNameInput"),
+  deckNameSubmit: document.querySelector("#deckNameSubmit"),
+  deckNameCancel: document.querySelector("#deckNameCancel"),
   deckStats: document.querySelector("#deckStats"),
   quizScope: document.querySelector("#quizScope"),
   quizLearningProgress: document.querySelector("#quizLearningProgress"),
@@ -21276,6 +21301,21 @@ function builtinPosTag(term) {
   const multi = BUILTIN_POS_MULTI.get(key);
   if (multi) return multi[0];
   return BUILTIN_POS.get(key) || null;
+}
+
+// 複数の品詞を取る語は、訳の形に合う品詞を代表にする（「watch 時計」を動詞にしない）。合わなければ先頭のまま。
+function pickPosTag(tags, meaning) {
+  const sense = String(meaning || "").split(/[／、,，;；・/]/)[0].replace(/[（(][^（()）]*[）)]/g, "").trim();
+  // 「違い」「食べもの」などは、形容詞と同じ終わり方でも名詞
+  const noun = /(?:[違祝願戦笑扱払合匂誓争疑占思舞問償救誘習勢災使]い|もの|こと)$/.test(sense);
+  const wanted = noun ? ["n"]
+    : /(?:い|な|の|た)$/.test(sense) ? ["adj"] // 「かわいた」などの形も形容詞
+    : /[近遠多]く$/.test(sense) ? ["adv"] // 名詞にもなる形なので、動詞にはしない
+    : /く$/.test(sense) ? ["adv", "v"]
+    : /(?:する|[うすつぬふむゆるぐずづぶ])$/.test(sense) ? ["v"]
+    : /[にとへ]$/.test(sense) ? ["adv"]
+    : ["n"];
+  return wanted.find((tag) => tags?.includes(tag)) || tags?.[0] || null;
 }
 
 // その語が取り得る品詞すべて。空所補充の根拠判定はこちらを使う。
@@ -27237,6 +27277,7 @@ function setActiveDeck(id) {
   appState.activeDeckId = id;
   selectedIds.clear();
   currentQuiz = null;
+  elements.deckNameForm.hidden = true; // 別の単語帳へ移ったら、前の単語帳の名前入力は閉じる
   saveState();
 }
 
@@ -27253,43 +27294,72 @@ function validateDeckName(value, currentDeckId = null) {
   return { name };
 }
 
+// 単語帳の名前の入力欄。null は追加、ID は名前変更。
+let deckNameTargetId = null;
+
+function openDeckNameForm(deckId, name) {
+  deckNameTargetId = deckId;
+  const label = deckId ? "単語帳の新しい名前" : "新しい単語帳の名前";
+  elements.deckNameInput.value = name;
+  elements.deckNameInput.placeholder = label;
+  elements.deckNameInput.setAttribute("aria-label", label);
+  elements.deckNameForm.hidden = false;
+  elements.deckNameInput.focus();
+  elements.deckNameInput.select();
+}
+
+function closeDeckNameForm() {
+  if (elements.deckNameForm.hidden) return;
+  elements.deckNameForm.hidden = true;
+  // キーボード操作で現在地を失わないよう、開いたボタンへ戻す
+  elements.deckBar.querySelector(`[data-deck-action="${deckNameTargetId ? "rename" : "add"}"]`)?.focus();
+}
+
 function addDeck() {
-  const input = window.prompt("新しい単語帳の名前を入力してください。");
-  if (input === null) return;
-  const { name, error } = validateDeckName(input);
-  if (error) {
-    setStatus(error);
-    return;
-  }
-  const deck = { id: createId(), name, updatedAt: Date.now() };
-  appState.decks.push(deck);
-  appState.activeDeckId = deck.id;
-  // 表示が新しい（空の）単語帳へ切り替わる。見えない選択を残すと、そのまま
-  // 「選んだ単語を削除」で見えていない語が消えるので、単語帳の切替と同じく捨てる。
-  selectedIds.clear();
-  currentQuiz = null;
-  saveState();
-  setStatus(`単語帳「${name}」を作成しました。`);
+  openDeckNameForm(null, "");
 }
 
 function renameDeck() {
   const deck = appState.decks.find((item) => item.id === appState.activeDeckId);
-  if (!deck) return;
-  const input = window.prompt("単語帳の名前を変更します。", deck.name);
-  if (input === null) return;
-  if (input === deck.name) {
-    setStatus("単語帳の名前は変更されていません。");
-    return;
+  if (deck) openDeckNameForm(deck.id, deck.name);
+}
+
+// 名前に誤りがあるときは、入力した文字を残したまま理由を伝える。
+function submitDeckName() {
+  const input = elements.deckNameInput.value;
+  if (deckNameTargetId) {
+    const deck = appState.decks.find((item) => item.id === deckNameTargetId);
+    if (!deck || input === deck.name) {
+      setStatus(deck ? "単語帳の名前は変更されていません。" : "名前を変える単語帳が見つかりません。");
+      closeDeckNameForm();
+      return;
+    }
+    const { name, error } = validateDeckName(input, deck.id);
+    if (error) {
+      setStatus(error);
+      return;
+    }
+    deck.name = name;
+    deck.updatedAt = Date.now(); // 改名時刻を記録（同期時に新しい名前が勝つ）
+    saveState();
+    setStatus(`単語帳の名前を「${name}」に変更しました。`);
+  } else {
+    const { name, error } = validateDeckName(input);
+    if (error) {
+      setStatus(error);
+      return;
+    }
+    const deck = { id: createId(), name, updatedAt: Date.now() };
+    appState.decks.push(deck);
+    appState.activeDeckId = deck.id;
+    // 表示が新しい（空の）単語帳へ切り替わる。見えない選択を残すと、そのまま
+    // 「選んだ単語を削除」で見えていない語が消えるので、単語帳の切替と同じく捨てる。
+    selectedIds.clear();
+    currentQuiz = null;
+    saveState();
+    setStatus(`単語帳「${name}」を作成しました。`);
   }
-  const { name, error } = validateDeckName(input, deck.id);
-  if (error) {
-    setStatus(error);
-    return;
-  }
-  deck.name = name;
-  deck.updatedAt = Date.now(); // 改名時刻を記録（同期時に新しい名前が勝つ）
-  saveState();
-  setStatus(`単語帳の名前を「${name}」に変更しました。`);
+  closeDeckNameForm();
 }
 
 function deleteDeck(button) {
@@ -27860,7 +27930,7 @@ function normalizeTerm(value) {
 }
 
 const JP_CHAR = /[ぁ-んァ-ヶー一-龥々〆〜～]/;
-const POS_HEAD = /^[動名形副前接代助自他熟句]+[\s　]+/;
+const POS_HEAD = /^(?:名詞|動詞|形容詞|副詞|前置詞|接続詞|代名詞|助動詞|自動詞|他動詞|[動名形副前接代助自他熟句]+)[\s　]+/;
 const IPA_CHARS = /[əɪʊɔɛæɑɒʌʃʒθðŋːˈˌ]/;
 
 function stripNoise(line) {
@@ -27871,10 +27941,15 @@ function stripNoise(line) {
     // 曲がったアポストロフィ（don’t）は ASCII に。語中の各種ダッシュ（well‑known）はハイフンに。
     // 従来は「don t」「well known」になり、綴りが変わって重複判定もすり抜けていた。
     .replace(/[’‘‛]/g, "'")
+    // café などは飾りを外して残す（外さないと「caf」になる）。かなの濁点を壊さないようラテン文字だけ。
+    .replace(/[À-ɏ]/g, (ch) => ch.normalize("NFD").replace(/[\u0300-\u036f]/g, ""))
+    .replace(/([A-Za-z])[\u0300-\u036f]+/g, "$1")
     // 後読み（?<=）は Safari 16.4 未満で構文エラーになり、このファイル全体が読み込めなくなるので使わない。
     .replace(/([A-Za-z])[‐‑‒–—](?=[A-Za-z])/g, "$1-")
     .replace(/\[[^\]]*\]/g, " ") // [phonetics]
-    .replace(/\/[^/]*\//g, " "); // /phonetics/
+    .replace(/\/[^/ぁ-んァ-ヶー一-龥々]*\//g, " ") // /phonetics/（日本語を挟むものは訳の区切りなので残す）
+    // 語の直後のカタカナだけの /アップル/ は読み。訳の区切りは手前が日本語なので当たらない
+    .replace(/([A-Za-z)）】〕]\s*)\/[ァ-ヶー・\s]+\/(?=\s*(?:$|[【（(〔［〈]|[ぁ-んァ-ヶー一-龥々〜～]))/g, "$1 ");
   // 行頭の番号・箇条書き記号・丸数字を、無くなるまで外す（「1. (1) りんご」「1.1 りんご」のように
   // 重なる形がある）。番号は「番号＋区切り（. ) 、 :）」か「番号＋空白」のときだけ外し、
   // 「24-hour」のように語の一部の数字は残す。区切りには全角の句読点や中黒・箇条書き記号も含める
@@ -27892,7 +27967,7 @@ function stripNoise(line) {
 
 // 見出し語の直後に付く品詞の括弧書き（apple (n) りんご の "(n)"）。そのまま残すと
 // 括弧が空白に変わって「apple n」という語になる。
-const TERM_POS_PAREN = /[（(]\s*(?:n|v|vi|vt|adj|adv|prep|conj|pron|int|aux|名|動|形|副|前|接|代|助|自動|他動|自|他)\.?\s*[）)]/gi;
+const TERM_POS_PAREN = /[（(【〔［〈]\s*(?:n|v|vi|vt|adj|adv|prep|conj|pron|int|aux|名詞|動詞|形容詞|副詞|前置詞|接続詞|代名詞|助動詞|自動詞|他動詞|名|動|形|副|前|接|代|助|自他|自動|他動|自|他)\.?\s*[）)】〕］〉]/gi;
 
 function cleanTermText(text) {
   return text
@@ -27903,18 +27978,27 @@ function cleanTermText(text) {
     // （well-known のような語中のハイフンはそのまま）。語を囲む引用符（'apple'、曲がった
     // 引用符は stripNoise で ' になる）も綴りではないので落とす（don't のような語中の ' は残す）。
     .replace(/^[\s'-]+|[\s'-]+$/g, "")
-    .trim();
+    .trim()
+    // 「apple n.」「light 1.」の略記・番号は綴りではない。「plan B」を守るためピリオドがあるときだけ。
+    .replace(/(\S)(?:\s+(?:n|v|vi|vt|adj|adv|prep|conj|pron|int|aux|\d+)\.)+$/i, "$1");
 }
 
 // First/primary Japanese sense: drop the part-of-speech marker, any trailing
 // English (synonyms/examples), and secondary senses after the first delimiter.
 function firstMeaning(text) {
-  let t = text.replace(POS_HEAD, "").trim();
-  const latin = t.search(/[A-Za-z]/);
+  let t = text.replace(POS_HEAD, "").replace(/\s\d+\.(?!\d)[\s\S]*$/, "").trim(); // 「光 2. 軽い」は1つ目だけ
+  // 訳の一部の短い大文字・数字（3Dプリンター、ビタミンC）は、後ろの英語とみなして切らない
+  const latin = t
+    .replace(/^[A-Z0-9]{1,4}(?=[ぁ-んァ-ヶー一-龥々])/, (run) => "#".repeat(run.length))
+    .replace(
+      /([ぁ-んァ-ヶー一-龥々])([A-Z]{1,3}\d{0,2})(?=$|[ぁ-んァ-ヶー一-龥々、,，;；。．・/／（）()」』])/g,
+      (_, jp, run) => jp + "#".repeat(run.length),
+    )
+    .search(/[A-Za-z]/);
   if (latin > 0) t = t.slice(0, latin);
   t = t.split(/[、,，;；。．・/]/)[0];
   // 「apple(りんご)」「apple（りんご）」のように訳を括弧で囲む書き方では、閉じ括弧が訳の末尾に残る
-  t = t.replace(/\s+/g, "").replace(/^[（(\[［「『【]+/, "");
+  t = t.replace(/\s+/g, "").replace(/^[（(\[［「『【]+/, "").replace(/["“”]+$/, "");
   // 「本（書籍）」の閉じ括弧は残す。開きより多い閉じ括弧だけを末尾から外す。
   let extra = (t.match(/[)）\]］」』】]/g)?.length || 0) - (t.match(/[（(\[［「『【]/g)?.length || 0);
   while (extra > 0 && /[)）\]］」』】]$/.test(t)) {
@@ -28062,13 +28146,28 @@ function parseVocabulary(text, deckId = null) {
     // 訳が「名）りんご」になっていた。
     // 後ろに何も無い括弧は訳そのものの場合がある（「name（名）」の訳は「名」）ので残す。
     const line = stripNoise(lines[i])
-      .replace(TERM_POS_PAREN, (mark, at, all) => (all.slice(at + mark.length).trim() ? " " : mark))
+      .replace(TERM_POS_PAREN, (mark, at, all) => {
+        if (!all.slice(at + mark.length).trim()) return mark;
+        // 前にも訳があれば区切りを残す（「旅行する【名】旅行」をつなげない）。品詞の印の中の字は数えない
+        return JP_CHAR.test(all.slice(0, at).replace(TERM_POS_PAREN, "")) ? "、" : " ";
+      })
       .replace(/\s+/g, " ")
       .trim();
     if (!line) continue;
     if (IPA_CHARS.test(line) && !JP_CHAR.test(line)) continue; // pure phonetic noise
 
-    const jpIndex = line.search(JP_CHAR);
+    let jpIndex = line.search(JP_CHAR);
+    // 「decade 10年間」「T-shirt Tシャツ」は、空白の後ろの英数字から訳にする。「the UK英国」を壊さないよう、
+    // 手前の語に同じ英数字があるときと、数字に助数詞が続くときだけ
+    const lead = jpIndex > 0 && line.slice(0, jpIndex).match(/\s([A-Z]{1,4}|\d+[A-Z]?)$/);
+    if (lead) {
+      const before = line.slice(0, lead.index);
+      const repeated = new RegExp(`(^|[^A-Za-z0-9])${lead[1]}(?![A-Za-z0-9])`, "i").test(before);
+      const counted =
+        /^\d+$/.test(lead[1]) &&
+        /^(?:年|月|日|時|分|秒|番|円|世紀|周年|以[上下内]|歳|才|代|回|人|個|本|倍|度|割|号|階|つ|[かヶカ]月)/.test(line.slice(jpIndex));
+      if (/[A-Za-z]/.test(before) && (repeated || counted)) jpIndex -= lead[1].length;
+    }
     const hasJp = jpIndex >= 0;
     const hasEng = /[A-Za-z]/.test(line);
 
@@ -28080,6 +28179,9 @@ function parseVocabulary(text, deckId = null) {
       if (outcome === "invalid") {
         unreadableLines.push(lineNo);
       } else {
+        // 1行に2組以上あると2組目は拾えないので、黙って消さずに知らせる（例文の訳は文末の記号で除く）
+        const secondPair = /[\s、,，;；・/／][A-Za-z][A-Za-z'-]+(?: [A-Za-z][A-Za-z'-]*){0,2}[\s,，:：]+(?=[ぁ-んァ-ヶー一-龥々])/;
+        if (!SENTENCE_END_CHARS.test(line) && secondPair.test(line.slice(jpIndex))) unreadableLines.push(lineNo);
         if (outcome === "new") newCount++;
         else if (outcome === "merged") mergedCount++;
         else if (outcome === "dup-saved") dupSavedCount++;
@@ -28233,6 +28335,8 @@ function validPair(term, meaning) {
   // 候補を手で直した語も、読み取り時（stripNoise）と同じく曲がったアポストロフィ・語中のダッシュ・
   // 全角英数字を直してから判定する。iPhone の入力は既定で ’ になり、「don t」として重複をすり抜けていた。
   const cleanTerm = term
+    .replace(/[À-ɏ]/g, (ch) => ch.normalize("NFD").replace(/[\u0300-\u036f]/g, ""))
+    .replace(/([A-Za-z])[\u0300-\u036f]+/g, "$1")
     .replace(/[Ａ-Ｚａ-ｚ０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
     .replace(/[’‘‛]/g, "'")
     .replace(/([A-Za-z])[‐‑‒–—](?=[A-Za-z])/g, "$1-")
@@ -28350,7 +28454,9 @@ function loadEditorImage(file) {
       setStatus(`画像の画素数が大きすぎるため読み込めません（${OCR_MAX_PIXELS_LABEL}まで）。縮小してからお試しください。`);
       return;
     }
-    editorImg = img;
+    // 原寸のまま回転などを重ねると iOS のキャンバス上限で白紙になる。後段の OCR はさらに小さくするので精度は落ちない
+    editorImg = downscaleCanvas(img, 4000);
+    lastOcr = null;
     editorRotation = 0;
     editorStraighten = 0;
     crop = { x: 0, y: 0, w: 1, h: 1 };
@@ -30503,9 +30609,11 @@ function sortWordsForList(words) {
   if (wordSortMode === "added") return words;
   const indexed = words.map((word, index) => ({ word, index }));
   indexed.sort((a, b) => {
+    // 未出題は正答率0%と同じに扱わず末尾へ（苦手な語が埋もれる）
+    const untried = ({ stats }) => (stats.correct + stats.wrong === 0 ? 1 : 0);
     const diff =
       wordSortMode === "accuracy"
-        ? wordAccuracy(a.word) - wordAccuracy(b.word)
+        ? untried(a.word) - untried(b.word) || wordAccuracy(a.word) - wordAccuracy(b.word)
         : b.word.stats.wrong - a.word.stats.wrong;
     return diff !== 0 ? diff : a.index - b.index;
   });
@@ -34081,7 +34189,7 @@ async function ensurePosForContext(answer) {
   // これで内蔵サンプルは1問目から誤答を品詞で除外でき、根拠のある出題になる。
   for (const candidate of [answer, ...quizSelectedDeckWords()]) {
     if (candidate.pos) continue;
-    const tag = builtinPosTag(candidate.term);
+    const tag = pickPosTag(builtinPosTags(candidate.term), candidate.meaning);
     if (tag) candidate.pos = { tag };
   }
   // 表に無い語（利用者が自分で取り込んだ単語）だけ、少しずつ問い合わせて埋めていく
@@ -34099,7 +34207,8 @@ async function ensurePosForContext(answer) {
       // 応答待ちの間に単語が削除・変更されていないか確認してから反映する
       const live = appState.words.find((item) => item.id === target.id);
       if (live && normalizeTerm(live.term) === normalizeTerm(target.term)) {
-        live.pos = { tag: result.tag, tags: result.tags || (result.tag ? [result.tag] : []) };
+        const tag = pickPosTag(result.tags, live.meaning) || result.tag;
+        live.pos = { tag, tags: result.tags || (result.tag ? [result.tag] : []) };
       }
     }),
   );
@@ -37887,7 +37996,7 @@ async function backfillAllWordsPos() {
     // 同梱の品詞表で埋まる分は通信しない
     for (const word of appState.words) {
       if (word.pos) continue;
-      const tag = builtinPosTag(word.term);
+      const tag = pickPosTag(builtinPosTags(word.term), word.meaning);
       if (tag) {
         word.pos = { tag };
         changed = true;
@@ -37915,7 +38024,7 @@ async function backfillAllWordsPos() {
         const live = appState.words.find((item) => item.id === word.id);
         if (!live || normalizeTerm(live.term) !== normalizeTerm(word.term)) continue;
         // APIが応答したうえで品詞不明なら、判定済みの「品詞なし」として保存してよい。
-        live.pos = { tag: result.tag || null, tags: result.tags || [] };
+        live.pos = { tag: pickPosTag(result.tags, live.meaning) || result.tag || null, tags: result.tags || [] };
         changed = true;
       }
       await new Promise((resolve) => window.setTimeout(resolve, 400));
@@ -38087,7 +38196,7 @@ async function runMetadataPrefetchBatch() {
       changed = true;
     }
     if (entry.pos) {
-      live.pos = { tag: entry.pos.tag || null, tags: entry.pos.tags || [] };
+      live.pos = { tag: pickPosTag(entry.pos.tags, live.meaning) || entry.pos.tag || null, tags: entry.pos.tags || [] };
       changed = true;
     }
   }
@@ -38178,10 +38287,11 @@ function backfillSavedPos() {
       // 応答待ちの間に単語が削除・置換されていないか確認してから反映する（CEFRと同じガード）
       const live = appState.words.find((item) => item.id === word.id);
       if (!live || normalizeTerm(live.term) !== normalizeTerm(word.term)) continue;
-      live.pos = { tag: result.tag, tags: result.tags || (result.tag ? [result.tag] : []) };
+      const tag = pickPosTag(result.tags, live.meaning) || result.tag;
+      live.pos = { tag, tags: result.tags || (result.tag ? [result.tag] : []) };
       changed = true;
       const badge = elements.savedList.querySelector(`.pos-badge[data-pos-word="${live.id}"]`);
-      if (badge) badge.textContent = posLabel(result.tag);
+      if (badge) badge.textContent = posLabel(tag);
     }
     scheduleIdleTask(runBatch);
   };
@@ -38853,16 +38963,16 @@ window.addEventListener("pointercancel", editorPointerUp);
 // OCR・AI抽出の結果を入力欄へ入れる。読み取りを待っている間に入力欄が変わっていたら
 // （追記・サンプル集の追加など）、それを消さずに結果を末尾へ足す。変わっていなければ置き換える。
 // 戻り値は「足した」かどうか（案内文の出し分け用）。
-function applyOcrText(text, inputAtStart) {
+// 同じ画像の読み直しは、直前の結果を差し替える（二重に積まない）。新しい画像を読んだら控えを捨てる。
+let lastOcr = null; // { value: 反映後の入力欄, base: それより前にあった内容 }
+function applyOcrText(text) {
   const current = elements.ocrText.value;
   // 何も読み取れなかったときは入力欄に触らない（書きかけの単語リストが消えていた）
   if (!String(text || "").trim()) return false;
-  if (current === inputAtStart || !current.trim()) {
-    elements.ocrText.value = text;
-    return false;
-  }
-  elements.ocrText.value = `${current.trimEnd()}\n${text}`;
-  return true;
+  const base = current === lastOcr?.value ? lastOcr.base : current.trim() ? current.trimEnd() : "";
+  elements.ocrText.value = base ? `${base}\n${text}` : text;
+  lastOcr = { value: elements.ocrText.value, base };
+  return Boolean(base);
 }
 
 function lockOcrUiForRun() {
@@ -38957,7 +39067,6 @@ elements.ocrButton.addEventListener("click", async () => {
   });
   run.cancelSignal.catch(() => {}); // 中止しないまま終わっても未処理の拒否にしない
   activeOcrRun = run;
-  const inputAtStart = elements.ocrText.value;
   run.uiLock = lockOcrUiForRun();
   updateOcrProgress("画像を補正しています…");
   let source = null;
@@ -38965,7 +39074,7 @@ elements.ocrButton.addEventListener("click", async () => {
     source = getEditedCanvas();
     const result = await runOcr(source, run);
     ensureOcrRunActive(run);
-    const appended = applyOcrText(result.text, inputAtStart);
+    const appended = applyOcrText(result.text);
     if (isOcrResultReliable(result)) {
       setStatus(
         `端末内OCRが完了しました（単語と訳の組を約${result.metrics.pairCount}件検出）。${appended ? "入力欄の末尾に足しました。" : ""}内容を確認してから「単語リストに変換」を押してください。`,
@@ -39213,8 +39322,7 @@ function renderAiKeyFields() {
   renderAiKeyStatuses();
 }
 
-elements.aiOcrButton.addEventListener("click", async () => {
-  const inputAtStart = elements.ocrText.value; // 抽出を待つ間に入力欄が変わったら、結果は末尾に足す
+elements.aiOcrButton.addEventListener("click", async () => { // 抽出を待つ間に入力欄が変わったら、結果は末尾に足す
   // 処理中にもう一度押した場合は「中断」として扱う（進捗表示の近くにある同じボタンが導線）
   if (aiExtractAbort) {
     aiExtractCancelled = true;
@@ -39284,7 +39392,7 @@ elements.aiOcrButton.addEventListener("click", async () => {
       }
     }
     if (result) {
-      const appended = applyOcrText(result.text, inputAtStart);
+      const appended = applyOcrText(result.text);
       setStatus(`${result.name} が抽出しました。${appended ? "入力欄の末尾に足しました。" : ""}内容を確認して「単語リストに変換」を押してください。`);
     } else if (aiExtractCancelled) {
       setStatus("AI抽出を中断しました。");
@@ -39318,7 +39426,15 @@ elements.sampleChips?.addEventListener("click", (event) => {
   setStatus(`${set.label}を末尾に追加しました。既存の入力は保持されています。`);
 });
 
+// 確認画面で直した・消した候補があるか（作り直す前に2段階で確かめる）
+let candidatesEdited = false;
+
 elements.parseButton.addEventListener("click", () => {
+  if (candidatesEdited && candidates.length > 0 && !armDangerButton(elements.parseButton, "もう一度押すと作り直す")) {
+    setStatus("確認画面で直した内容は消えます。作り直すときは、もう一度押してください（4秒で取り消し）。");
+    return;
+  }
+  candidatesEdited = false;
   const targetDeckId =
     (elements.saveDeckSelect && elements.saveDeckSelect.value) || appState.decks[0]?.id;
   const result = parseVocabulary(elements.ocrText.value, targetDeckId);
@@ -39369,6 +39485,7 @@ elements.candidateList.addEventListener("input", (event) => {
   if (index === undefined || !field) return;
   const candidate = candidates[Number(index)];
   candidate[field] = event.target.value;
+  candidatesEdited = true;
   // 手を入れた時点で「保存できなかった理由」は古い情報になる。次の保存で付け直す。
   if (candidate.problem) {
     delete candidate.problem;
@@ -39411,6 +39528,7 @@ elements.candidateList.addEventListener("click", (event) => {
   const removeButton = event.target.closest("[data-remove]");
   if (!removeButton) return;
   const index = Number(removeButton.dataset.remove);
+  candidatesEdited = true;
   candidates.splice(index, 1);
   renderCandidates({ force: true }); // 配列を変えたので、入力欄に焦点があっても必ず描く
   // 再描画後も操作位置を見失わないよう、次の候補（末尾なら1つ前）へフォーカスを移す。
@@ -39684,6 +39802,20 @@ elements.savedList.addEventListener("change", (event) => {
     const word = appState.words.find((item) => item.id === select.dataset.moveWord);
     if (word) select.value = word.deckId;
   }
+});
+
+// Enter は入力欄が1つのフォームの暗黙の送信で届く
+elements.deckNameSubmit.addEventListener("click", submitDeckName);
+elements.deckNameForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  submitDeckName();
+});
+elements.deckNameCancel.addEventListener("click", closeDeckNameForm);
+elements.deckNameForm.addEventListener("keydown", (event) => {
+  // 日本語変換の取り消しの Escape では閉じない
+  if (event.key !== "Escape" || event.isComposing) return;
+  event.preventDefault();
+  closeDeckNameForm();
 });
 
 elements.deckBar.addEventListener("click", async (event) => {
@@ -40459,6 +40591,13 @@ async function shareActiveDeck() {
   const json = JSON.stringify(payload, null, 2);
   const filename = safeDeckFileName(payload.deck.name);
   const blob = new Blob([json], { type: "application/json" });
+  // 受け取る側で読み込めないものは、成功に見せず送らない
+  if (payload.words.length > DECK_SHARE_MAX_WORDS || blob.size > DECK_SHARE_MAX_FILE_BYTES) {
+    setStatus(
+      `単語帳が大きすぎて共有できません（${DECK_SHARE_MAX_WORDS.toLocaleString("ja-JP")}語・${DECK_SHARE_MAX_FILE_BYTES / (1024 * 1024)}MBまで）。単語帳を分けてください。`,
+    );
+    return;
+  }
 
   if (typeof File === "function" && navigator.share && navigator.canShare) {
     const file = new File([blob], filename, { type: "application/json" });
