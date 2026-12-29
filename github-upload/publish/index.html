@@ -7487,7 +7487,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.173</span>
+        <span class="app-footer-version">バージョン 1.0.174</span>
         <span class="app-footer-note">
           ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
         </span>
@@ -7673,7 +7673,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.173";
+  const APP_REV = "1.0.174";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -20351,6 +20351,45 @@ function showRuntimeStorageWarning(visible) {
   if (box) box.hidden = !visible;
 }
 
+// localStorage の上限に収めるため、端末に保存する形だけ小さくする（appState は変えない）。
+// 省くのは normalizeWord が「無いとき」に補う値と同じ項目だけ。読み手は必ず normalizeWord を通すこと。
+function compactStateForStorage(state) {
+  const unstudied = normalizeLearning({});
+  const noEnrich = emptyEnrich();
+  const isSame = (value, fallback) => {
+    if (!value) return false;
+    const keys = Object.keys(value);
+    return keys.length === Object.keys(fallback).length && keys.every((key) => value[key] === fallback[key]);
+  };
+  // JSON.stringify は undefined の項目を書かない。
+  const compactWord = (word) => {
+    if (!word || typeof word !== "object") return word;
+    const noStats = isSame(word.stats, { correct: 0, wrong: 0 });
+    const daily = word.historyDaily;
+    return {
+      ...word,
+      deckUpdatedAt: word.deckUpdatedAt === 0 ? undefined : word.deckUpdatedAt,
+      cefr: word.cefr === null ? undefined : word.cefr,
+      pos: word.pos === null ? undefined : word.pos,
+      enrich: isSame(word.enrich, noEnrich) ? undefined : word.enrich,
+      favorite: word.favorite === false ? undefined : word.favorite,
+      favoriteUpdatedAt: word.favoriteUpdatedAt === 0 ? undefined : word.favoriteUpdatedAt,
+      progressUpdatedAt: word.progressUpdatedAt === 0 ? undefined : word.progressUpdatedAt,
+      stats: noStats ? undefined : word.stats,
+      history: Array.isArray(word.history) && word.history.length === 0 ? undefined : word.history,
+      historyDaily: daily?.days && Object.keys(daily).length === 1 && Object.keys(daily.days).length === 0
+        ? undefined : daily,
+      // learning が無いと stats から推定されるので、未解答のときだけ省く。
+      learning: noStats && isSame(word.learning, unstudied) ? undefined : word.learning,
+    };
+  };
+  return state && {
+    ...state,
+    words: state.words?.map(compactWord),
+    trash: state.trash?.map((entry) => (entry?.word ? { ...entry, word: compactWord(entry.word) } : entry)),
+  };
+}
+
 // Writes the app state to localStorage AND the IndexedDB mirror, stamped with
 // a save time so we can tell which copy is newer when recovering.
 function persistAppState(options = {}) {
@@ -20358,7 +20397,7 @@ function persistAppState(options = {}) {
   appState.deletions = sanitizeDeletions(appState.deletions, Date.now());
   appState.trash = sanitizeTrash(appState.trash, Date.now());
   appState.savedAt = Date.now();
-  const json = JSON.stringify(appState);
+  const json = JSON.stringify(compactStateForStorage(appState));
   const writeGeneration = ++storageWriteGeneration;
   let localSaved = false;
   try {
@@ -20468,7 +20507,7 @@ async function persistAppStateCheckedOnce(options) {
   appState.deletions = sanitizeDeletions(appState.deletions, Date.now());
   appState.trash = sanitizeTrash(appState.trash, Date.now());
   appState.savedAt = Date.now();
-  const json = JSON.stringify(appState);
+  const json = JSON.stringify(compactStateForStorage(appState));
   const writeGeneration = ++storageWriteGeneration;
   let localSaved = false;
   try {
@@ -20516,7 +20555,7 @@ async function persistAppStateCheckedOnce(options) {
     idbWrite
       .then((lateSaved) => {
         if (lateSaved !== true || writeGeneration !== storageWriteGeneration) return;
-        return idb.set(STORAGE_KEY, JSON.stringify(appState));
+        return idb.set(STORAGE_KEY, JSON.stringify(compactStateForStorage(appState)));
       })
       .catch(() => {});
   }
@@ -24370,8 +24409,17 @@ function mergeWord(localWord, remoteWord, source) {
     mergeHistoryDaily(localWord.historyDaily, remoteWord.historyDaily),
   );
   const history = merged.history;
-  const historyCorrect = history.filter((entry) => entry.correct).length;
-  const historyWrong = history.length - historyCorrect;
+  // 50件からあふれた解答は日別にしか無いので、生 ∪ 日別 を数える（両方にある同じ解答は1回）。
+  // 日別の古い日が上限で落ちても、下の max があるので通算は減らない。
+  const days = merged.historyDaily.days;
+  let historyCorrect = 0;
+  let historyWrong = 0;
+  const count = (token) => (token.endsWith("+") ? historyCorrect++ : historyWrong++);
+  for (const tokens of Object.values(days)) tokens.split(",").forEach(count);
+  for (const entry of history) {
+    const { key, token } = historyDailyTokenFor(entry);
+    if (!`,${days[key]},`.includes(`,${token},`)) count(token);
+  }
   const remoteFavoriteIsNewer =
     remoteWord.favoriteUpdatedAt > localWord.favoriteUpdatedAt;
   const stats = {
@@ -26611,7 +26659,7 @@ function offerUndo(snapshot, previous) {
 function storeUndo() {
   const json = JSON.stringify({
     createdAt: undoCreatedAt,
-    state: undoSnapshot,
+    state: compactStateForStorage(undoSnapshot),
     after: undoAfterSignature,
     target: undoTarget,
     epoch: undoEpoch,
