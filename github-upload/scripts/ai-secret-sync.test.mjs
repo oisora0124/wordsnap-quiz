@@ -74,6 +74,7 @@ const FUNCTIONS = [
   "currentAiSecretKeySet",
   "clearAiSecretEnvelopeCache",
   "aiSecretEnvelopeCacheMatches",
+  "scheduleAiSecretPush",
   "refreshAiSecretEnvelope",
   "onAiSecretsChangedLocally",
   "aiSecretEnvelopeForPayload",
@@ -151,6 +152,7 @@ function makeApp({
       roomId: isV2 ? credential?.roomId || "" : "",
       expectedSyncId: isV2 ? credential?.roomId || "" : "legacy-id",
     }),
+    syncState: { dirtyGen: 0 },
     scheduleSyncPush: () => pushes.push(clock),
     setStatus: () => {},
     trackUsage: () => {},
@@ -209,6 +211,7 @@ async function runSuccessfulV2Join(app, transferCode) {
   Object.assign(app.ctx, {
     syncServerAvailable: () => true,
     setV2Status: () => {},
+    setSyncStatus: () => {},
     setV2Busy: () => {},
     v2SyncEndpoint: () => "/api/test",
     v2Fetch: async () => ({ status: 200 }),
@@ -699,7 +702,7 @@ test("有効化はユーザー操作からのみで、vault keyもそこでし�
 test("無効化するとキャッシュを捨て、部屋からも封筒を消しにいく", () => {
   const disableSource = extractFunction("disableAiKeySync");
   assert.ok(disableSource.includes("clearAiSecretEnvelopeCache()"));
-  assert.ok(disableSource.includes("scheduleSyncPush()"));
+  assert.ok(disableSource.includes("scheduleAiSecretPush()"));
   assert.ok(/この端末のキーはそのまま残ります/.test(disableSource), "ローカルのキーは消さないと伝えること");
 });
 

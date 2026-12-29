@@ -36,6 +36,7 @@ function sourceBetween(startNeedle, endNeedle) {
 // 起動時のidentity確立まわりを丸ごと取り出す。syncStartupIdentityDecision は
 // 判定の本体なのでスタブにせず実物を使う。
 const INIT_SOURCE = [
+  sourceBetween("function saveSetting", "\nfunction toggleTheme"),
   sourceBetween("function syncStartupIdentityDecision", "\nfunction saveState"),
   sourceBetween("function hasV2NativeProvenance", "\nfunction generateRandomHex"),
   sourceBetween("function activateV2Credential", "\nfunction pendingV2Credential"),
@@ -452,7 +453,7 @@ test("identity確定後の接続開始は1本の出口に集約されている",
   const init = sourceBetween("function initWordsnapSync", "\nfunction saveState");
   assert.doesNotMatch(
     init,
-    /connectWordsnapSync\(\{ silent: true \}\)/,
+    /connectWordsnapSync\(\{ silent: true/,
     "接続開始を出口の外に散らさないこと",
   );
 });

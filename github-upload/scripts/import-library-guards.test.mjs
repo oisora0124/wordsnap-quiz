@@ -426,6 +426,7 @@ function jsonImportSandbox(activeRoomId = "") {
     extractFunction("trashKeyForWord"),
     extractFunction("sanitizeTrashPurges"),
     extractFunction("mergeTrashPurges"),
+    extractFunction("hasUnsentSyncChanges"),
     "function undoSignature(state) { return JSON.stringify(state.words); }",
     "let __status; let __undo; let __cleared = 0;",
     "function remapDeletionKeyWith(key) { return key; }",
@@ -448,7 +449,7 @@ function jsonImportSandbox(activeRoomId = "") {
     importConfirmButton: button, importCancelButton: cancel, importConfirmText: {}, importConfirmBar: {},
   };
   const calls = [];
-  const oldTimers = new Set([2, 4]);
+  const oldTimers = new Set([2]);
   const sandbox = {
     elements, IMPORT_MAX_FILE_BYTES: 10000, IMPORT_MAX_WORDS: 50,
     window: {
@@ -485,7 +486,7 @@ function jsonImportSandbox(activeRoomId = "") {
     clearSavedReviewProgress: () => calls.push(["clear-review"]),
     recordVerifiedSync: () => calls.push(["verified"]),
     trackApply: (sync) => calls.push(["apply", sync]),
-    syncState: { requestGen: 0, pollTimer: 2, pushTimer: 0, retryTimer: 4, abortControllers: new Set(), dirtyGen: 3, syncedGen: 3 },
+    syncState: { requestGen: 0, pollTimer: 2, pushTimer: 0, retryTimer: 0, abortControllers: new Set(), dirtyGen: 3, syncedGen: 3 },
     preserveV2NativeProvenance: (credential) => credential,
     writeV2Credential(credential) { calls.push(["activate"]); sandbox.activeRoomId = credential.roomId; return credential; },
     syncRequestRoute: () => ({ expectedSyncId: sandbox.activeRoomId }),
@@ -576,7 +577,7 @@ test("JSON読み込み: 「切り替えて復元」はJSONとバックアップ�
     ["clear-review"], ["persist", backupCredential.roomId], ["push", backupCredential.roomId], ["release", "token"],
   ]);
   assert.equal(j.calls.some(([, room]) => room === issuedRoomId), false, "今の部屋へは何も送らない");
-  assert.equal(j.oldTimers.size, 0, "旧部屋のポーリング・送信・再試行の予約を解除する");
+  assert.equal(j.oldTimers.size, 0, "旧部屋のポーリングの予約を解除する");
   assert.equal(j.cleared(), 1, "戻すと今の部屋の内容が復元先へ入るので取り消しは消す");
   assert.equal(j.undo(), undefined);
   assert.equal(j.quiz(), null);
@@ -621,6 +622,8 @@ for (const [label, prepare, expected] of [
   ["選択後に同期先が変わった", (j) => { j.sandbox.activeRoomId = `wr_${"3".repeat(32)}`; }, []],
   ["今の同期先へ送っていない変更がある", (j) => { j.sandbox.syncState.dirtyGen += 1; }, []],
   ["GET を待つ間に解答して送信予約が立った", (j) => { j.sandbox.onGet = () => { j.sandbox.syncState.pushTimer = 9; }; }, [["claim", "recover"], ["GET", backupCredential.roomId], ["release", "token"]]],
+  ["送信の再試行を待っている", (j) => { j.sandbox.syncState.retryTimer = 4; }, []],
+  ["保存の途中だ", (j) => { j.sandbox.syncState.persistInFlight = 1; }, []],
   ["排他を取得できない", (j) => { j.sandbox.acquireIdentityClaim = async () => ""; }, []],
   ["バックアップの部屋を確認できない", (j) => { j.sandbox.remoteStatus = 403; }, [["claim", "recover"], ["GET", backupCredential.roomId], ["release", "token"]]],
   ["GET を待つ間に同期先が変わった", (j) => { j.sandbox.onGet = () => { j.sandbox.activeRoomId = `wr_${"3".repeat(32)}`; }; }, [["claim", "recover"], ["GET", backupCredential.roomId], ["release", "token"]]],

@@ -301,13 +301,13 @@ test("claim中は URLキーの永続化・採用・legacy自動発行のすべ�
   // ① URLキーの永続化
   assert.match(
     init,
-    /if \(startupDecision\.shouldStoreUrlId && !identityDecisionDeferred\)/,
+    /startupDecision\.shouldStoreUrlId && !identityDecisionDeferred && !storeSyncId\(idFromUrl\)/,
     "URLキーの永続化を抑止すること",
   );
   // ② メモリidentityとしての採用
   assert.match(
     init,
-    /syncState\.id = identityDecisionDeferred \? "" : startupDecision\.legacyId/,
+    /syncState\.id = identityDecisionDeferred \|\| syncIdUnsaved \? "" : startupDecision\.legacyId/,
     "URLキーをidentityとして採用しないこと",
   );
   // ③ legacy自動発行

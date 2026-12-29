@@ -6276,7 +6276,7 @@ body.tutorial-open {
       <!-- 連続記録バッジから開く学習カレンダー。日次ログは別に持たず、単語ごとの history
            （{at, correct}）からその場で集計する。専用ログを新設すると過去の学習が空欄に
            なってしまうため、既存データを遡って使えるこの形にした。 -->
-      <section id="streakPanel" class="streak-panel" aria-labelledby="streakPanelTitle" hidden>
+      <section id="streakPanel" class="streak-panel" aria-labelledby="streakPanelTitle" tabindex="-1" hidden>
         <div class="streak-panel-head">
           <h2 id="streakPanelTitle">学習の記録</h2>
           <button id="streakPanelClose" class="ghost mini" type="button">閉じる</button>
@@ -7497,7 +7497,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.175</span>
+        <span class="app-footer-version">バージョン 1.0.176</span>
         <span class="app-footer-note">
           ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
         </span>
@@ -7683,7 +7683,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.175";
+  const APP_REV = "1.0.176";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -7943,7 +7943,7 @@ const WordBankTelemetry = (() => {
   }
 
   setTimeout(() => flushUsage(), 0);
-  return { trackUsage, captureError, optedOut, setOptOut };
+  return { trackUsage, captureError, optedOut, setOptOut, APP_REV };
 })();
 
 // 後続のインラインscriptから1行で呼べるよう、例外を外へ出さない窓口だけ公開する。
@@ -8001,6 +8001,7 @@ const Cefr = (() => {
   // Hand-checked levels for common words and the built-in sample, so the
   // app shows sensible values instantly and without a network call.
   const OVERRIDES = {
+    __proto__: null, // "constructor" などの単語が継承プロパティを引かないように
     abandon: "B2",
     ability: "A2",
     accurate: "B2",
@@ -8062,9 +8063,9 @@ const Cefr = (() => {
   function load() {
     try {
       const stored = JSON.parse(localStorage.getItem(CACHE_KEY));
-      return stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};
+      return stored && typeof stored === "object" && !Array.isArray(stored) ? { __proto__: null, ...stored } : { __proto__: null };
     } catch {
-      return {};
+      return { __proto__: null };
     }
   }
 
@@ -8591,7 +8592,7 @@ const Enrich = (() => {
 
   // ---------- 辞書データの取得 ----------
   const HEDGE_MS = 1500; // 先頭の源がこれだけ返らなければ次の源も並行して叩く
-  const recordCache = {}; // 確定した結果（項目あり / どの源にも無い）。一時的な失敗は入れない
+  const recordCache = new Map(); // 確定した結果（項目あり / どの源にも無い）。一時的な失敗は入れない
   const sourceMiss = new Set(); // `${id}|${w}`: その源に項目が無いことが確定
 
   async function fetchSource(source, w) {
@@ -8606,7 +8607,11 @@ const Enrich = (() => {
   async function record(term, options = {}) {
     const w = clean(term);
     if (!w) return null;
-    if (w in recordCache) return recordCache[w];
+    if (recordCache.has(w)) return recordCache.get(w);
+    const settle = (rec) => {
+      recordCache.set(w, rec);
+      return rec;
+    };
     const unconfirmed = (transient) => {
       if (options.throwIfUnconfirmed) throw transient || transientError("unconfirmed");
       return null;
@@ -8676,19 +8681,19 @@ const Enrich = (() => {
     const fresh = DICT_SOURCES.filter((source) => !isDegraded(source.id));
     const tired = DICT_SOURCES.filter((source) => isDegraded(source.id));
     const first = await attempt(fresh);
-    if (first.rec) return (recordCache[w] = first.rec);
+    if (first.rec) return settle(first.rec);
     if (first.misses > 0 && !first.transient) {
       // 元気な源がそろって「無い」（2つ以上、または全源を試した）なら未収録として確定する。
       // 元気な源が1つしか無く、それが「無い」と言っただけなら、後回し中の源が復帰したときに
       // 取り直せるよう確定させない（同時に2つの辞書が落ちている間に本物の語を未収録と決めない）。
-      if (first.misses >= 2 || tired.length === 0) return (recordCache[w] = null);
+      if (first.misses >= 2 || tired.length === 0) return settle(null);
       return unconfirmed(null);
     }
     const second = await attempt(tired);
-    if (second.rec) return (recordCache[w] = second.rec);
+    if (second.rec) return settle(second.rec);
     const misses = first.misses + second.misses;
     const transient = second.transient || first.transient;
-    if (!transient) return (recordCache[w] = null); // 全源が「無い」と確定
+    if (!transient) return settle(null); // 全源が「無い」と確定
     // 2つ以上の源が「無い」と言い、残りは応答しなかった: 今回は未収録として扱うが、応答しなかった源が
     // 復帰したら取り直せるよう確定（キャッシュ）はしない
     if (misses >= 2) return unconfirmed(transient);
@@ -18891,18 +18896,37 @@ function applyTheme(mode) {
   if (elements.themeAutoHint) elements.themeAutoHint.hidden = mode !== "auto";
 }
 
+// 画面設定の保存。容量超過などで書けなくても、表示の切り替えは続ける。
+function saveSetting(key, value) {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false; // 保存できない環境ではその場限り
+  }
+}
+
+// 同期IDの保存。書けなければ false（保存できないまま同期を始めると、次に開いた別の人のリンクへ
+// この端末の単語を確認なしで合流させてしまうので、呼び出し元は同期を始めない）。
+function storeSyncId(id) {
+  if (localStorage.getItem(SYNC_ID_KEY) === id) return true;
+  return saveSetting(SYNC_ID_KEY, id);
+}
+
 function toggleTheme() {
   // トグルは手動切替：自動モードを解除して、今と逆の見た目に固定する
   const next =
     document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
-  localStorage.setItem(THEME_KEY, next);
+  saveSetting(THEME_KEY, next);
   applyTheme(next);
   refreshAutoThemeWatch(next);
   playSound("tap");
 }
 
+let unsavedSound = null; // 保存できなかった音の設定。この起動の間は保存値より優先する
+
 function soundEnabled() {
-  return localStorage.getItem(SOUND_KEY) !== "0";
+  return (unsavedSound ?? localStorage.getItem(SOUND_KEY)) !== "0";
 }
 
 function applySoundEnabled(enabled) {
@@ -18918,7 +18942,8 @@ function initSound() {
 
 function toggleSound() {
   const enabled = !soundEnabled();
-  localStorage.setItem(SOUND_KEY, enabled ? "1" : "0");
+  const value = enabled ? "1" : "0";
+  unsavedSound = saveSetting(SOUND_KEY, value) ? null : value;
   applySoundEnabled(enabled);
   if (enabled) playSound("success");
 }
@@ -19264,6 +19289,8 @@ function syncQuizTimer(questionActive) {
 function handleQuizTimeout() {
   stopQuizTimer();
   if (!currentQuiz || currentQuiz.answered) return;
+  // 席を外している間に誤答が積み上がらないよう、この問題は自動で進めない（タブを離れて戻っても）。
+  currentQuiz.timedOut = true;
   // 時間切れは「わからない」と同じ扱い（採点・SRS更新・再出題）。
   gradeQuiz(null, true);
   if (elements.quizFeedback) {
@@ -19502,8 +19529,11 @@ function clearAutoNextTimer() {
 
 function scheduleAutoNextIfNeeded() {
   clearAutoNextTimer();
-  if (!autoNextEnabled() || !elements.nextQuizButton || elements.nextQuizButton.hidden) return;
+  if (!currentQuiz?.answered || currentQuiz.timedOut || !autoNextEnabled() || !elements.nextQuizButton || elements.nextQuizButton.hidden) return;
+  const quiz = currentQuiz;
   autoNextTimer = window.setTimeout(() => {
+    // 予約した問題のままでなければ進めない（作り直された未解答の問題を飛ばさない）
+    if (currentQuiz !== quiz || !quiz.answered) return;
     // クイズタブを離れていたら何もしない（見えないまま裏で問題が進むのを防ぐ保険）
     if (activeStepId !== "quiz") return;
     if (!elements.nextQuizButton.hidden) elements.nextQuizButton.click();
@@ -19562,7 +19592,7 @@ async function submitFeedback() {
   const payload = {
     category: elements.feedbackCategory?.value || "other",
     message: redactOwnSecretsForFeedback(message),
-    appVersion: "web",
+    appVersion: WordBankTelemetry.APP_REV,
   };
   const button = elements.feedbackSubmit;
   if (button) {
@@ -19571,8 +19601,12 @@ async function submitFeedback() {
   }
   form.setAttribute("aria-busy", "true");
   if (elements.feedbackStatus) elements.feedbackStatus.textContent = "送信中…";
+  // 応答が返らないと「送信中…」のまま固まるので打ち切る。
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 15000);
   try {
     const response = await fetch("/api/feedback", {
+      signal: controller.signal,
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(payload),
@@ -19596,9 +19630,13 @@ async function submitFeedback() {
   } catch {
     // オフライン等。内容は消さず、再送できるようにする。
     if (elements.feedbackStatus) {
-      elements.feedbackStatus.textContent = "送信できませんでした（通信エラー）。オンラインで再度お試しください。";
+      // 時間切れは届いている可能性があるので、失敗とは言い切らない。
+      elements.feedbackStatus.textContent = controller.signal.aborted
+        ? "送れたか確認できませんでした（内容は残っています）。"
+        : "送信できませんでした（通信エラー）。オンラインで再度お試しください。";
     }
   } finally {
+    window.clearTimeout(timer);
     if (button) {
       button.disabled = false;
       button.textContent = "送信する";
@@ -20000,7 +20038,7 @@ function setActiveStep(id, options = {}) {
   // 出たままなら予約し直す（出ていなければ scheduleAutoNextIfNeeded 側が何もしない）。
   if (nextId === "quiz") scheduleAutoNextIfNeeded();
   if (nextId === "library") scheduleLibraryMetadataBackfill();
-  if (options.persist !== false) localStorage.setItem(ACTIVE_STEP_KEY, nextId);
+  if (options.persist !== false) saveSetting(ACTIVE_STEP_KEY, nextId);
   if (options.sound !== false && previousId && previousId !== nextId) playSound("tap");
 
   // スマホでは、タブを押したあと切り替わった画面が画面外に出ないよう、
@@ -20702,7 +20740,7 @@ function mergeStreaks(a, b) {
 //   前に初期化されている必要があるため、ファイル冒頭の定数ブロックで宣言している。
 
 function sanitizeDeletions(raw, now) {
-  const out = {};
+  const out = Object.create(null); // 旧形式は単語がキー（"constructor" など）
   if (raw && typeof raw === "object") {
     const cutoff = (now || 0) - DELETION_TTL_MS;
     for (const [term, value] of Object.entries(raw)) {
@@ -22620,6 +22658,8 @@ async function adoptV2Room(credential, { onBeforeReplace } = {}) {
     renderAll();
     if (!onBeforeReplace && elements.syncV2JoinInput) elements.syncV2JoinInput.value = "";
     renderV2CredentialUi();
+    // 起動時の「単語を追加すると…」などが次の同期まで残らないようにする。
+    setSyncStatus("✓ 引き継ぎコードの同期先とそろいました。", "live");
     setV2Status(
       `✓ 新方式のデータに合流しました（${appState.words.length}語）。合流前のこの端末には ${localWordCount}語 がありました。`,
       "live",
@@ -24234,7 +24274,7 @@ function mergeAppStates(localState, remoteState, suppliedOptions) {
     const mapped = deckIdMap.get(key.slice(0, sep));
     return mapped ? `${mapped}${key.slice(sep)}` : key;
   };
-  const mergedDeletions = {};
+  const mergedDeletions = Object.create(null);
   for (const src of [local.deletions, remote.deletions]) {
     for (const [rawKey, ts] of Object.entries(src || {})) {
       const key = remapDeletionKey(rawKey);
@@ -24635,6 +24675,14 @@ function applyMergedRemoteState(remoteState, suppliedOptions) {
   return changed;
 }
 
+// サーバーがこの端末の内容を含むと照合できたら、照合を始めた時点の世代まで送信済みにする（照合中の編集は含めない）。
+function markSyncedThrough(dirtyGen, editGen) {
+  // APIキーの変更・解除は照合の対象外。まだ送っていなければ、印を付けずに送信を待つ。
+  if ((Number(syncState.aiSecretDirtyGen) || 0) > (Number(syncState.syncedGen) || 0)) return;
+  syncState.syncedGen = Math.max(Number(syncState.syncedGen) || 0, Number(dirtyGen) || 0);
+  syncState.syncedEditGen = Math.max(Number(syncState.syncedEditGen) || 0, Number(editGen) || 0);
+}
+
 async function connectV2NativeSync() {
   const identity = syncRequestRoute();
   if (!identity.isV2Native || !identity.expectedSyncId) return;
@@ -24649,6 +24697,7 @@ async function connectV2NativeSync() {
   setSyncBusy(true);
   setSyncStatus("同期サーバーへ接続しています…");
   try {
+    const { dirtyGen, persistEditGen } = syncState;
     const remote = await syncRequest("GET");
     const currentIdentity = syncRequestRoute();
     if (
@@ -24679,6 +24728,7 @@ async function connectV2NativeSync() {
     } else {
       // 送信不要＝サーバーの内容がこの端末の内容を含んでいると確認できた。
       // 再読込のたびにここを通るので、記録がDocumentローカルでも復元できる。
+      markSyncedThrough(dirtyGen, persistEditGen);
       recordVerifiedSync(requestedId, appState?.words?.length || 0);
       setSyncStatus("✓ サーバーに保存済み（機種変更に備え、引き継ぎコードまたはJSONを安全に保管してください）", "live");
     }
@@ -24705,11 +24755,16 @@ async function connectWordsnapSync(options = {}) {
     return;
   }
   elements.syncIdInput.value = id;
+  // 保存できたときだけ同期先を変える（失敗したら、今の同期先のまま何も変えない）。
+  if (!storeSyncId(id)) {
+    const message = "この端末に同期先を保存できないため、接続しませんでした。空き容量を確認して、もう一度お試しください。";
+    setSyncStatus(message, "error");
+    throw new Error(message); // 元のキーへ戻す処理が、保存の失敗を知るため
+  }
   // 入力欄からの接続で個人キーが変わる場合はキー切替として扱い、進行中の
   // 旧キーのリクエストを中断・破棄する（同じキーへの再接続では中断しない）。
   if (syncRequestRoute().legacyId !== id) bumpSyncRequestGen();
   syncState.id = id;
-  localStorage.setItem(SYNC_ID_KEY, id);
 
   if (!syncServerAvailable()) {
     syncState.connected = false;
@@ -24720,6 +24775,7 @@ async function connectWordsnapSync(options = {}) {
   setSyncBusy(true);
   setSyncStatus("同期サーバーへ接続しています…");
   try {
+    const { dirtyGen, persistEditGen } = syncState;
     const remote = await syncRequest("GET");
     // 接続中に個人キーが切り替わったら（他人リンクへの切り替え等）、古いキーの
     // 内容を新しいキーへマージ・送信してしまわないよう、ここで中断する。
@@ -24745,6 +24801,7 @@ async function connectWordsnapSync(options = {}) {
     if (needsPush) {
       await pushWordsnapState({ force: true });
     } else {
+      markSyncedThrough(dirtyGen, persistEditGen);
       setSyncStatus("✓ サーバーに保存済み（機種変更に備え、個人リンクまたはJSONを安全に保管してください）", "live");
     }
   } catch (error) {
@@ -25021,6 +25078,7 @@ async function pullWordsnapState(options = {}) {
     // 取得中に個人キーが切り替わったら（他人リンクへの切り替え等）、古いキーの
     // 内容を新しいキーへマージ・送信してしまわないよう、結果を破棄する。
     const requestedId = identity.expectedSyncId;
+    const { dirtyGen, persistEditGen } = syncState;
     const remote = await syncRequest(
       "GET",
       null,
@@ -25054,6 +25112,8 @@ async function pullWordsnapState(options = {}) {
     const reconnected = !syncState.connected;
     syncState.connected = true;
     const identityPending = typeof confusionIdentityPending !== "undefined" && confusionIdentityPending;
+    // 全体を突き合わせたのは手動の読み込みだけ。定期取得の「変化なし」は照合ではない。
+    if (!options.silent && remote.state && !needsPush && !identityPending) markSyncedThrough(dirtyGen, persistEditGen);
     if (!options.silent && identityPending) {
       setSyncStatus("サーバーから読み込みましたが、この端末の変更はまだ送っていません。");
     } else if (needsPush) {
@@ -25770,6 +25830,16 @@ async function adoptForeignSyncId(newId) {
     wasIdentityPending: confusionIdentityPending,
   };
   const { oldId, oldRev, wasIdentityPending } = origin;
+  // 何かを変える前に保存する。失敗したら、今の同期先のまま残す。
+  if (!storeSyncId(newId)) {
+    const message = "この端末に同期先を保存できないため、切り替えませんでした。空き容量を確認して、もう一度お試しください。";
+    setSyncStatus(message, "error");
+    if (elements.syncSwitchWarning) {
+      elements.syncSwitchWarning.textContent = message; // 共有リンクのバナーにも出す
+      elements.syncSwitchWarning.hidden = false;
+    }
+    return "pending";
+  }
   // 前回の確認バナー・合流オファーは、新しい切り替えの開始で無効になる
   if (elements.syncSwitchBanner) elements.syncSwitchBanner.hidden = true;
   hideSyncMergeOffer();
@@ -25782,7 +25852,6 @@ async function adoptForeignSyncId(newId) {
   syncState.id = newId;
   syncState.rev = 0;
   syncState.connected = false;
-  localStorage.setItem(SYNC_ID_KEY, newId);
   if (elements.syncIdInput) elements.syncIdInput.value = newId;
   applySyncIdentityUi(syncRequestRoute());
   rememberSyncIdInUrl(newId);
@@ -26044,10 +26113,14 @@ function applyEstablishedIdentityToUi(foreignSyncId) {
 
 // 段階5-3a: identityが決まってからの接続開始。identity確立が非同期になっても
 // 「決まったら必ずここへ来る」1本の出口にしておく。
-function startSyncWithEstablishedIdentity({ keyGenerationFailed, identityDecisionDeferred }) {
+function startSyncWithEstablishedIdentity({ keyGenerationFailed, identityDecisionDeferred, syncIdUnsaved }) {
   if (syncRequestRoute().expectedSyncId) {
     // http/https では個人キーで自動接続し、データをサーバーに保存・復元する
     connectWordsnapSync({ silent: true });
+    return;
+  }
+  if (syncIdUnsaved) {
+    setSyncStatus("この端末に同期先を保存できないため、同期を始めていません。空き容量を確認して、同じリンクを開き直してください。", "error");
     return;
   }
   if (keyGenerationFailed) {
@@ -26279,7 +26352,7 @@ function initWordsnapSync() {
   let keyGenerationFailed = false;
   const params = new URLSearchParams(window.location.search);
   const keyFromUrl = String(params.get("key") || "").trim();
-  if (keyFromUrl) localStorage.setItem(SYNC_ACCESS_KEY, keyFromUrl);
+  if (keyFromUrl) saveSetting(SYNC_ACCESS_KEY, keyFromUrl); // 起動の途中で例外にしない
   syncState.accessKey = keyFromUrl || String(localStorage.getItem(SYNC_ACCESS_KEY) || "").trim();
 
   const idFromUrl = cleanSyncId(params.get("w") || params.get("wordsnap") || params.get("syncId"));
@@ -26310,11 +26383,10 @@ function initWordsnapSync() {
   const identityDecisionDeferred = identityClaimBlocksDecision() && !storedSyncId;
 
   const foreignSyncId = startupDecision.foreignSyncId;
-  if (startupDecision.shouldStoreUrlId && !identityDecisionDeferred) {
-    localStorage.setItem(SYNC_ID_KEY, idFromUrl);
-  }
+  const syncIdUnsaved =
+    startupDecision.shouldStoreUrlId && !identityDecisionDeferred && !storeSyncId(idFromUrl);
   // 確認が済むまでは元のキーのまま（＝リモートと分離。リンク先へは何も送信しない）
-  syncState.id = identityDecisionDeferred ? "" : startupDecision.legacyId;
+  syncState.id = identityDecisionDeferred || syncIdUnsaved ? "" : startupDecision.legacyId;
 
   // 空の新規端末は、単語を保存するまでサーバーに同期先を作らない。
   let deferredNewUserBootstrap = false;
@@ -26536,7 +26608,7 @@ function initWordsnapSync() {
     void bootstrapNewUserIdentity({ foreignSyncId, identityDecisionDeferred });
     return;
   }
-  startSyncWithEstablishedIdentity({ keyGenerationFailed, identityDecisionDeferred });
+  startSyncWithEstablishedIdentity({ keyGenerationFailed, identityDecisionDeferred, syncIdUnsaved });
 }
 
 function saveState() {
@@ -26835,7 +26907,7 @@ async function performUndoOnce() {
   // 現在の墓標は、戻す状態の単語帳ID（強制取得・過去版復元のあとは別IDの同名単語帳になっている
   // ことがある）へ読み替えてから突き合わせる。読み替えないと戻した語の墓標を見落とす。
   const remapDeck = buildDeckIdRemap((appState && appState.decks) || [], restored.decks);
-  const currentDeletions = {};
+  const currentDeletions = Object.create(null);
   for (const [rawKey, ts] of Object.entries((!switching && appState?.deletions) || {})) {
     const key = remapDeletionKeyWith(rawKey, remapDeck);
     currentDeletions[key] = Math.max(Number(currentDeletions[key] || 0), Number(ts || 0));
@@ -27167,7 +27239,7 @@ function consolidateSameNameDecks(state) {
     words.push(word);
   }
   state.words = words;
-  const deletions = {};
+  const deletions = Object.create(null);
   for (const [rawKey, ts] of Object.entries(state.deletions || {})) {
     const key = remapDeletionKeyWith(rawKey, canon);
     deletions[key] = Math.max(Number(deletions[key] || 0), Number(ts || 0));
@@ -29364,6 +29436,11 @@ function clearAiSecretEnvelopeCache() {
 
 // キーが変わるたびに作り直す。K1→K2と続けて変えたときにK1が後から完了して
 // 最新を上書きしないよう、世代番号と roomId の両方を完了時に照合する。
+function scheduleAiSecretPush() {
+  scheduleSyncPush();
+  syncState.aiSecretDirtyGen = syncState.dirtyGen;
+}
+
 async function refreshAiSecretEnvelope(options = {}) {
   const route = aiSecretSyncRoute();
   if (!route) {
@@ -29395,7 +29472,7 @@ async function refreshAiSecretEnvelope(options = {}) {
   aiSecretEnvelopeCache = { roomId: route.roomId, vaultKey: route.vaultKey, envelope };
   // APIキーだけを変えても単語は変わらないので、通常のpush予約は起きない。
   // ここで予約しないと、作った封筒が永久に送られない。
-  if (options.push) scheduleSyncPush();
+  if (options.push) scheduleAiSecretPush();
   return true;
 }
 
@@ -30894,7 +30971,7 @@ function updateQuizControls() {
     elements.quizNextHint.hidden = !canAdvance;
     if (canAdvance) {
       const showKeyboardHint = keyboardHintsEnabled();
-      if (autoNextEnabled()) {
+      if (autoNextEnabled() && !currentQuiz.timedOut) {
         elements.quizNextHint.textContent = showKeyboardHint
           ? `${autoNextDelay() / 1000}秒後に自動で進みます（「次の問題」またはNキーですぐ進めます）。`
           : `${autoNextDelay() / 1000}秒後に自動で進みます（「次の問題」ですぐ進めます）。`;
@@ -31719,7 +31796,7 @@ function startQuizFromRange() {
       );
       return;
     }
-    localStorage.setItem(CONTEXT_GEN_CONSENT_KEY, "1");
+    saveSetting(CONTEXT_GEN_CONSENT_KEY, "1");
   }
   persistLastQuizSettings(); // 次回起動時に同じ設定から始められるよう保存する
   startReview(selected.map((word) => word.id), {
@@ -34195,7 +34272,7 @@ function initContextGenSettings() {
   purgeLegacyContextCaches();
   renderContextGenSettings();
   elements.contextGenModeSelect?.addEventListener("change", (event) => {
-    localStorage.setItem(CONTEXT_GEN_MODE_KEY, event.target.value);
+    saveSetting(CONTEXT_GEN_MODE_KEY, event.target.value);
     renderContextGenSettings();
     renderQuiz(); // 対象語数（ボタンの表示）が変わるため
   });
@@ -34225,7 +34302,7 @@ function startContextQuiz() {
       );
       return;
     }
-    localStorage.setItem(CONTEXT_GEN_CONSENT_KEY, "1");
+    saveSetting(CONTEXT_GEN_CONSENT_KEY, "1");
   }
   startReview(
     words.map((word) => word.id),
@@ -35843,7 +35920,7 @@ function statsRecoveryCard() {
       `</p>` +
       `<div class="actions"><button type="button" id="recoveryStartButton">` +
       `${escapeHtml(RECOVERY_PROBE_SIZE)}語だけ試す</button>` +
-      `<button type="button" class="ghost" id="recoveryDismissButton">全部まとめて復習する</button></div>` +
+      `<button type="button" class="ghost" id="recoveryReviewAllButton">全部まとめて復習する</button></div>` +
       `</div>`
     );
   }
@@ -38739,7 +38816,7 @@ function disableAiKeySync() {
     // 保存できなくても、キャッシュを捨てれば送信は止まる
   }
   clearAiSecretEnvelopeCache();
-  scheduleSyncPush(); // 次のPUTで部屋から封筒が消える
+  scheduleAiSecretPush(); // 次のPUTで部屋から封筒が消える
   renderAiKeyFields();
   setStatus("APIキーの同期をオフにしました。この端末のキーはそのまま残ります。");
 }
@@ -39446,9 +39523,8 @@ if (window.visualViewport) {
 
 // キーボード操作: 1〜4で解答、N/Enterで次の問題、0で「わからない」。
 document.addEventListener("keydown", (event) => {
-  // チュートリアルが開いている間は、背後のクイズ/フラッシュカードをキー操作しない。
-  // EscapeとTabはダイアログ側のハンドラが先に処理する。
-  if (elements.tutorialBackdrop?.hidden === false) return;
+  // ダイアログが開いている間は、背後をキー操作しない。EscapeとTabはダイアログ側のハンドラが先に処理する。
+  if (document.querySelector(".tutorial-backdrop:not([hidden])")) return;
   const key = event.key.toLowerCase();
   // 保存一覧では Ctrl/⌘+K でどこからでも検索へ移動できるようにする。
   if (
@@ -39462,11 +39538,23 @@ document.addEventListener("keydown", (event) => {
     elements.wordSearchInput?.select();
     return;
   }
+  // 他の画面や、先に処理されたキー（画面の切り替え中は activeStepId が古い）で、裏のクイズを採点しない。
+  if (event.defaultPrevented || activeStepId !== "quiz") return;
+  if (elements.streakPanel?.contains?.(event.target)) return; // 学習の記録の操作中（下のクイズは見えたまま）
   if (event.metaKey || event.ctrlKey || event.altKey) return;
   const target = event.target;
   const tag = (target.tagName || "").toLowerCase();
   if (tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable) {
     return;
+  }
+  // ボタン等の Enter / Space は横取りしない。解答後の選択肢・開いている手順タブ・申告後のカードは、押しても何も起きないので例外。
+  if (event.key === "Enter" || event.key === " " || event.code === "Space") {
+    const control = target.closest?.('button, a[href], summary, [role="button"], [role="link"], [role="tab"], [role="switch"]');
+    const answeredChoice = control && elements.choices.contains(control) && currentQuiz?.answered;
+    const gradedCard = control && control === elements.flashcardFlipButton && flashcardRevealed &&
+      flashcardSession && flashcardSessionConfidenceMode();
+    if (control && !control.closest("[hidden]") && !answeredChoice && !gradedCard &&
+        !control.matches('.step-tab[aria-selected="true"]')) return;
   }
 
   if (flashcardSession && flashcardSessionConfidenceMode()) {
@@ -39541,7 +39629,8 @@ elements.startQuizButton.addEventListener("click", () => {
 elements.exitQuizButton?.addEventListener("click", () => {
   clearAutoNextTimer();
   if (flashcardSession) {
-    const answered = flashcardSession.index;
+    // 確信度モードは「次へ」の前に仕分けるので、位置ではなく採点済みの枚数を数える。
+    const answered = flashcardSession.knownIds.length + flashcardSession.midIds.length + flashcardSession.unknownIds.length;
     const known = flashcardSession.knownIds.length;
     flashcardSession = null;
     flashcardRevealed = false;
@@ -39601,7 +39690,7 @@ elements.nextQuizButton.addEventListener("click", () => {
 });
 
 elements.generalReviewButton.addEventListener("click", startGeneralReview);
-elements.difficultQuizButton?.addEventListener("click", startDifficultQuiz);
+elements.difficultQuizButton?.addEventListener("click", () => startDifficultQuiz());
 elements.easyQuizButton?.addEventListener("click", startEasyQuiz);
 elements.contextQuizButton?.addEventListener("click", startContextQuiz);
 elements.startFlashcardButton?.addEventListener("click", startFlashcardMode);
@@ -39677,7 +39766,7 @@ elements.statsGrid?.addEventListener(
 elements.statsGrid?.addEventListener("click", (event) => {
   const button = event.target.closest?.(
     "#statsWeakQuizButton, #statsTodayReviewButton, #statsOverconfidentButton, #recoveryStartButton," +
-      " #recoveryResumeProbeButton, #recoveryTodayButton, #recoveryDismissButton",
+      " #recoveryResumeProbeButton, #recoveryTodayButton, #recoveryDismissButton, #recoveryReviewAllButton",
   );
   if (!button) return;
   // いまの closeStreakPanel() は絞り込みを消さないが、対象はパネルを閉じる前に
@@ -39685,7 +39774,7 @@ elements.statsGrid?.addEventListener("click", (event) => {
   // 復習が始まるのを防ぐ。
   const weakReviewWords = statsWeakWords().map((row) => row.word);
   closeStreakPanel();
-  if (button.id === "statsTodayReviewButton") {
+  if (button.id === "statsTodayReviewButton" || button.id === "recoveryReviewAllButton") {
     startGeneralReview();
     return;
   }
@@ -39745,6 +39834,8 @@ elements.streakCalendar?.addEventListener("click", (event) => {
   // 同じ日をもう一度押したら選択を解除する
   streakCalSelected = streakCalSelected === cell.dataset.day ? "" : cell.dataset.day;
   renderStreakCalendar();
+  // 描き直しで押した日のボタンが消えるので、フォーカスを戻す（外れると、次のキーが下のクイズに効く）。
+  elements.streakCalendar.querySelector(`[data-day="${cell.dataset.day}"]`)?.focus({ preventScroll: true });
 });
 elements.quizDeckSelect?.addEventListener("change", () => {
   updateQuizDeckCount();
@@ -40525,6 +40616,7 @@ async function connectImportedV2Credential(credential) {
       setV2Status("すでに新方式で同期しているため、バックアップの引き継ぎコードは使用しませんでした。", "live");
       return;
     }
+    const { dirtyGen, persistEditGen } = syncState;
     // 疎通確認で取得したサーバーstateを先に既存マージへ通す。JSONが古くても
     // サーバー側だけにある単語・成績を保持してからactive化することで、直後の編集や
     // pushがremote-onlyデータを上書きする経路を作らない。
@@ -40544,6 +40636,8 @@ async function connectImportedV2Credential(credential) {
     if (needsPush) await pushWordsnapState();
     // 送信不要＝サーバーの内容がこの端末の内容を含むと確認できた
     else recordVerifiedSync(credential.roomId, appState?.words?.length || 0);
+    if (!needsPush) markSyncedThrough(dirtyGen, persistEditGen);
+    if (!needsPush) setSyncStatus("✓ 引き継ぎコードの同期先とそろいました。", "live");
     setV2Status("✓ バックアップの引き継ぎコードで新方式の同期に接続しました。", "live");
   } catch {
     setV2Status("引き継ぎコードの接続を完了できなかったため、保存しませんでした。", "error");
@@ -40570,9 +40664,7 @@ async function restoreImportedV2Room(imported, credential, sourceRoomId) {
   }
   // 切り替えると今の同期先へ送っていない変更はどこにも残らないため、送り終えてから受け付ける。
   const unsentMessage = "今の同期先にまだ送っていない変更があります。同期が終わってから、もう一度ファイルを選んでください。";
-  const hasUnsent = () =>
-    syncState.pushing || syncState.pushQueued || syncState.pushTimer || syncState.dirtyGen > syncState.syncedGen;
-  if (hasUnsent()) {
+  if (hasUnsentSyncChanges()) {
     report(unsentMessage);
     return;
   }
@@ -40609,7 +40701,7 @@ async function restoreImportedV2Room(imported, credential, sourceRoomId) {
       return;
     }
     // 確認を待つ間の解答・編集も今の同期先へ送り終えている必要がある（ここから切り替えまで await は無い）。
-    if (hasUnsent()) {
+    if (hasUnsentSyncChanges()) {
       report(unsentMessage);
       return;
     }
@@ -40922,7 +41014,7 @@ elements.themeToggle.addEventListener("click", toggleTheme);
 elements.themeModeSelect.addEventListener("change", () => {
   const value = elements.themeModeSelect.value;
   const mode = value === "dark" ? "dark" : value === "auto" ? "auto" : "light";
-  localStorage.setItem(THEME_KEY, mode);
+  saveSetting(THEME_KEY, mode);
   applyTheme(mode);
   refreshAutoThemeWatch(mode);
   if (mode === "auto" && !getStoredGeo()) requestGeoForAutoTheme(); // 初回だけ位置情報を取得
@@ -40930,7 +41022,7 @@ elements.themeModeSelect.addEventListener("change", () => {
 });
 elements.soundToggle.addEventListener("click", toggleSound);
 elements.soundVolumeSlider.addEventListener("input", () => {
-  localStorage.setItem(SOUND_VOLUME_KEY, elements.soundVolumeSlider.value);
+  saveSetting(SOUND_VOLUME_KEY, elements.soundVolumeSlider.value);
   applySoundVolume(elements.soundVolumeSlider.value);
 });
 elements.soundVolumeSlider.addEventListener("change", () => playSound("tap"));
@@ -40962,22 +41054,22 @@ elements.speechTestButton?.addEventListener("click", () => {
   speakWord("Welcome to WordBank.", elements.speechTestButton);
 });
 elements.keyboardHintsToggle.addEventListener("change", () => {
-  localStorage.setItem(KBD_HINTS_KEY, elements.keyboardHintsToggle.checked ? "1" : "0");
+  saveSetting(KBD_HINTS_KEY, elements.keyboardHintsToggle.checked ? "1" : "0");
   applyKeyboardHints(elements.keyboardHintsToggle.checked);
   playSound("tap");
 });
 elements.autoNextToggle.addEventListener("change", () => {
-  localStorage.setItem(AUTO_NEXT_KEY, elements.autoNextToggle.checked ? "1" : "0");
+  saveSetting(AUTO_NEXT_KEY, elements.autoNextToggle.checked ? "1" : "0");
   applyQuizSettings();
   playSound("tap");
 });
 elements.autoNextDelaySelect.addEventListener("change", () => {
-  localStorage.setItem(AUTO_NEXT_DELAY_KEY, elements.autoNextDelaySelect.value);
+  saveSetting(AUTO_NEXT_DELAY_KEY, elements.autoNextDelaySelect.value);
   applyQuizSettings();
   playSound("tap");
 });
 elements.autoSpeakToggle?.addEventListener("change", () => {
-  localStorage.setItem(AUTO_SPEAK_KEY, elements.autoSpeakToggle.checked ? "1" : "0");
+  saveSetting(AUTO_SPEAK_KEY, elements.autoSpeakToggle.checked ? "1" : "0");
   applyQuizSettings();
   playSound("tap");
 });
@@ -40988,7 +41080,7 @@ elements.saveDeckSelect?.addEventListener("change", () => {
 });
 
 elements.quizTimeLimitSelect?.addEventListener("change", () => {
-  localStorage.setItem(QUIZ_TIME_LIMIT_KEY, String(normalizeQuizTimeLimit(elements.quizTimeLimitSelect.value)));
+  saveSetting(QUIZ_TIME_LIMIT_KEY, String(normalizeQuizTimeLimit(elements.quizTimeLimitSelect.value)));
   applyQuizSettings();
   // 出題中に変更したら、その場のタイマーを新しい設定で仕切り直す。
   stopQuizTimer();
@@ -41029,7 +41121,7 @@ elements.dailyGoalSelect?.addEventListener("change", () => {
   playSound("tap");
 });
 elements.vibrateToggle?.addEventListener("change", () => {
-  localStorage.setItem(VIBRATE_KEY, elements.vibrateToggle.checked ? "1" : "0");
+  saveSetting(VIBRATE_KEY, elements.vibrateToggle.checked ? "1" : "0");
   applyQuizSettings();
   if (elements.vibrateToggle.checked) vibrateFeedback(15); // ONにした瞬間に体感できるよう1回だけ振動
   playSound("tap");
@@ -41099,7 +41191,7 @@ elements.safeShareToggleButton?.addEventListener("click", () => {
 const HIACC_KEY = "wordsnap-ocr-hiacc";
 elements.hiAccToggle.checked = localStorage.getItem(HIACC_KEY) === "1";
 elements.hiAccToggle.addEventListener("change", () => {
-  localStorage.setItem(HIACC_KEY, elements.hiAccToggle.checked ? "1" : "0");
+  saveSetting(HIACC_KEY, elements.hiAccToggle.checked ? "1" : "0");
 });
 const OCR_LAYOUT_KEY = "wordsnap-ocr-layout";
 const savedOcrLayout = localStorage.getItem(OCR_LAYOUT_KEY);
@@ -41107,7 +41199,7 @@ if (["auto", "one", "two"].includes(savedOcrLayout)) {
   elements.ocrLayoutSelect.value = savedOcrLayout;
 }
 elements.ocrLayoutSelect.addEventListener("change", () => {
-  localStorage.setItem(OCR_LAYOUT_KEY, elements.ocrLayoutSelect.value);
+  saveSetting(OCR_LAYOUT_KEY, elements.ocrLayoutSelect.value);
 });
 
 // ---- identity操作の排他（Phase 2 段階5-1）----
