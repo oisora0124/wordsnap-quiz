@@ -416,7 +416,7 @@ test("初回導線と設定の先頭: 復元・サンプル・コード状態の
   const moreEnd = recoveryPrompt.indexOf("</details>");
   const reverseWarning = recoveryPrompt.indexOf("この端末の新しいコードを別端末に入れる（逆向き）と");
   assert.ok(moreEnd >= 0, "戻し方の折りたたみが閉じていない");
-  assert.ok(reverseWarning > moreEnd, "逆向きの警告は折りたたみの外で見える");
+  assert.ok(reverseWarning >= 0 && reverseWarning < moreEnd, "逆向きの警告は「戻し方を詳しく」の中にある");
 
   assert.match(html, /<p id="importFirstRunHint" class="settings-desc" hidden>/);
   assert.match(extractFunction("syncImportFirstRunHint"), /firstRunSampleState === "idle"/);

@@ -54,7 +54,7 @@ function fakeTabs() {
 }
 
 test("1タブだけなら注意を表示しない", async () => {
-  assert.match(html, /<p id="otherTabNotice" class="status other-tab-notice" role="alert" hidden>このアプリを別のタブでも開いています。両方で操作すると、片方の変更が消えることがあります。使わないタブを閉じてください。<\/p>/);
+  assert.match(html, /<div id="otherTabNotice" class="status other-tab-notice" hidden>\s*<p role="alert">このアプリを別のタブでも開いています。両方で操作すると、片方の変更が消えることがあります。使わないタブを閉じてください。<\/p>\s*<button id="otherTabNoticeClose"/);
   const open = fakeTabs();
   const a = open();
   await settle();

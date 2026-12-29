@@ -76,6 +76,8 @@
   --danger-soft: #fdeced;
   --danger-text: #b91c1c; /* 小さな文字で使う濃い赤（背景 surface-2 で 4.5:1 以上）*/
   --warning: #f59e0b;
+  --success-text: #047857; /* 小さな文字で使う緑と橙（白地で 4.5:1 以上）*/
+  --warning-text: #92400e;
 
   /* 主要ボタン・アクティブタブ用のコントラスト確保トークン（白×accentは4.5:1未満のため分離）*/
   --action-bg: #4f46e5;
@@ -152,6 +154,8 @@
   --danger-soft: rgba(248, 113, 113, 0.16);
   --danger-text: #f87171; /* 暗い surface-2 上で 5.6:1 */
   --warning: #fbbf24;
+  --success-text: #34d399;
+  --warning-text: #fbbf24;
 
   /* ダークでは白×薄紫が2.98:1なので、濃い前景色を薄紫ボタンに載せる */
   --action-bg: #818cf8;
@@ -517,7 +521,7 @@ h2 {
 
 /* 通信中：オレンジ＋点滅 */
 .sync-badge[data-state="busy"] {
-  color: var(--warning);
+  color: var(--warning-text);
   border-color: color-mix(in srgb, var(--warning) 45%, var(--line));
   background: var(--accent-3-soft);
 }
@@ -528,7 +532,7 @@ h2 {
 
 /* 未同期/エラー：赤 */
 .sync-badge[data-state="error"] {
-  color: var(--danger);
+  color: var(--danger-text);
   border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
   background: var(--danger-soft);
 }
@@ -696,7 +700,7 @@ h2 {
 .streak-stat-label {
   display: block;
   color: var(--muted);
-  font-size: 0.68rem;
+  font-size: 0.7rem;
   font-weight: 600;
 }
 
@@ -722,11 +726,11 @@ h2 {
   display: block;
   margin-top: 2px;
   color: var(--muted);
-  font-size: 0.66rem;
+  font-size: 0.7rem;
   font-weight: 650;
 }
 
-.streak-stat-trend.is-up { color: var(--success); }
+.streak-stat-trend.is-up { color: var(--success-text); }
 .streak-stat-trend.is-down { color: var(--danger-text); }
 
 .streak-cal-nav {
@@ -895,7 +899,7 @@ h2 {
 
 .streak-day-count {
   color: var(--muted);
-  font-size: 0.62rem;
+  font-size: 0.7rem;
   font-weight: 700;
 }
 
@@ -1094,7 +1098,7 @@ h2 {
 
 .stats-review-done {
   margin: 0;
-  color: var(--success);
+  color: var(--success-text);
   font-size: 0.92rem;
   font-weight: 750;
 }
@@ -1202,7 +1206,7 @@ h2 {
   flex-wrap: wrap;
   gap: 5px 12px;
   color: var(--muted);
-  font-size: 0.68rem;
+  font-size: 0.7rem;
 }
 
 .stats-chart-legend span {
@@ -1613,7 +1617,7 @@ button.ghost:hover {
 }
 
 button.danger {
-  color: var(--danger);
+  color: var(--danger-text);
 }
 
 button.ghost.danger:hover {
@@ -2040,7 +2044,7 @@ html::view-transition {
 
 .step-tab small {
   color: var(--muted);
-  font-size: 0.68rem;
+  font-size: 0.7rem;
   font-weight: 750;
   letter-spacing: 0.1em;
   line-height: 1.2;
@@ -2280,18 +2284,18 @@ html::view-transition {
 }
 
 .ai-key-status.is-valid {
-  color: var(--success);
+  color: var(--success-text);
   font-weight: 600;
 }
 
 .ai-key-status.is-invalid {
-  color: var(--danger);
+  color: var(--danger-text);
   font-weight: 600;
 }
 
 .ai-key-status.is-limited,
 .ai-key-status.is-error {
-  color: var(--warning);
+  color: var(--warning-text);
 }
 
 .ai-key {
@@ -2598,6 +2602,7 @@ html::view-transition {
 }
 
 .save-notice {
+  pointer-events: none; /* 通知の下にあるボタンを押せるようにする */
   bottom: calc(88px + env(safe-area-inset-bottom));
   border: 1px solid color-mix(in srgb, var(--success) 42%, var(--line));
   background: var(--surface-raised);
@@ -2614,6 +2619,10 @@ html::view-transition {
   border-color: color-mix(in srgb, var(--danger) 55%, var(--line));
   background: var(--danger-soft);
   color: var(--danger-text);
+}
+
+.other-tab-notice p {
+  margin: 0 0 6px;
 }
 
 .hi-acc {
@@ -2856,7 +2865,7 @@ textarea:focus-visible {
   padding: 0.02rem 0.4rem;
   border-radius: 999px;
   background: rgba(127, 127, 127, 0.18);
-  font-size: 0.68rem;
+  font-size: 0.7rem;
 }
 
 .deck-tab.active .deck-count {
@@ -2891,7 +2900,7 @@ textarea:focus-visible {
 }
 
 .deck-tool.danger {
-  color: var(--danger);
+  color: var(--danger-text);
 }
 
 .deck-tool.danger:hover {
@@ -3014,7 +3023,7 @@ textarea:focus-visible {
 }
 
 .sync-status.is-error {
-  color: var(--danger);
+  color: var(--danger-text);
   font-weight: 700;
 }
 
@@ -3172,6 +3181,10 @@ textarea:focus-visible {
 .v2-backup-strip span {
   flex: 1 1 220px;
   font-size: 0.86rem;
+}
+/* 出題中は問題に集中できるように隠す */
+body.quiz-active .v2-backup-strip {
+  display: none;
 }
 
 .sync-v2-code-form {
@@ -3481,6 +3494,7 @@ textarea:focus-visible {
 
 .settings-section-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   padding: 0 16px 16px;
 }
@@ -3561,6 +3575,8 @@ textarea:focus-visible {
 }
 
 .settings-field select {
+  min-width: 0;
+  max-width: 100%;
   padding: 0.62rem 0.7rem;
   color: var(--ink);
   background: var(--surface);
@@ -3733,7 +3749,7 @@ textarea:focus-visible {
 
 .donut-rate-label {
   margin-top: 0.15rem;
-  font-size: 0.64rem;
+  font-size: 0.7rem;
   font-weight: 700;
   letter-spacing: 0.12em;
   color: var(--muted);
@@ -4217,7 +4233,7 @@ textarea:focus-visible {
 }
 
 .mini-button.danger {
-  color: var(--danger);
+  color: var(--danger-text);
   border-color: color-mix(in srgb, var(--danger) 40%, var(--line));
 }
 
@@ -4309,7 +4325,7 @@ textarea:focus-visible {
 
 .mini-button {
   padding: 0.5rem 0.78rem;
-  color: var(--danger);
+  color: var(--danger-text);
   background: var(--danger-soft);
   border: 1px solid transparent;
   font-size: 0.82rem;
@@ -4384,7 +4400,7 @@ textarea:focus-visible {
   border-radius: var(--r-sm);
   font-size: 1.15rem;
   line-height: 1;
-  opacity: 0.4;
+  opacity: 0.7;
   cursor: pointer;
 }
 
@@ -4435,9 +4451,13 @@ textarea:focus-visible {
 }
 
 .favorite-filter[aria-pressed="true"] {
-  color: #c99400;
+  color: #7a5a00;
   background: rgba(245, 179, 1, 0.16);
   border-color: #f5b301;
+}
+
+:root[data-theme="dark"] .favorite-filter[aria-pressed="true"] {
+  color: #c99400;
 }
 
 .saved-index {
@@ -4827,10 +4847,10 @@ textarea:focus-visible {
   background: var(--muted);
 }
 
-.cefr-A1 { background: #16a34a; }
-.cefr-A2 { background: #4d9e23; }
-.cefr-B1 { background: #ca8a04; }
-.cefr-B2 { background: #ea580c; }
+.cefr-A1 { background: #15803d; }
+.cefr-A2 { background: #3f7f1c; }
+.cefr-B1 { background: #a16207; }
+.cefr-B2 { background: #c2410c; }
 .cefr-C1 { background: #dc2626; }
 .cefr-C2 { background: #9333ea; }
 
@@ -5583,6 +5603,10 @@ textarea:focus-visible {
   box-shadow: var(--shadow-lg);
 }
 
+.tutorial-dialog:focus {
+  outline: none;
+}
+
 .tutorial-kicker {
   margin: 0 0 6px;
   color: var(--accent-text);
@@ -5622,6 +5646,17 @@ textarea:focus-visible {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* 小さい端末でも、復元案内のボタンが画面内に残るようにする */
+#recoveryPromptDialog .tutorial-actions {
+  flex-direction: column;
+  align-items: stretch;
+  position: sticky;
+  bottom: calc(-1 * clamp(20px, 5vw, 30px));
+  margin-bottom: calc(-1 * clamp(20px, 5vw, 30px));
+  padding: 12px 0 clamp(20px, 5vw, 30px);
+  background: var(--surface);
 }
 
 /* パスキーで復元の選択肢（部屋の一覧・3 択）は長い文言なので縦に並べる */
@@ -5808,8 +5843,13 @@ body.tutorial-open {
     grid-template-columns: 1fr;
   }
 
-  .candidate-field-label {
-    display: block;
+  /* 1語の高さを抑える: 単語とCEFR、意味と削除を横に並べる（欄の名前は aria-label で読める） */
+  .candidate-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .candidate-row input {
+    grid-column: 1;
   }
 
   .hero-title {
@@ -5884,6 +5924,15 @@ body.tutorial-open {
     gap: 0.3rem;
     font-size: 0.78rem;
     white-space: nowrap;
+  }
+
+  /* 並び替えは1行を使い、選んだ項目が読める幅にする */
+  .sort-field:first-child {
+    flex-basis: 100%;
+  }
+
+  .sort-field + .sort-field {
+    flex: 1 0 auto;
   }
 
   .sort-field select {
@@ -6004,6 +6053,17 @@ body.tutorial-open {
   .crop-handle[data-corner="ne"] { right: -13px; top: -13px; }
   .crop-handle[data-corner="sw"] { left: -13px; bottom: -13px; }
   .crop-handle[data-corner="se"] { right: -13px; bottom: -13px; }
+
+  .favorite-button,
+  .speak-button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .word-check {
+    width: 24px;
+    height: 24px;
+  }
 }
 
 /* Small phones. */
@@ -6046,7 +6106,7 @@ body.tutorial-open {
   }
 
   .step-tab strong {
-    font-size: 0.64rem;
+    font-size: 0.7rem;
   }
 
   .brand-mark {
@@ -6100,7 +6160,7 @@ body.tutorial-open {
   }
 
   .step-tab strong {
-    font-size: 0.62rem;
+    font-size: 0.69rem;
     line-height: 1.2;
   }
 
@@ -6135,7 +6195,8 @@ body.tutorial-open {
 /* 320px幅など極狭の端末向け：ボトムナビの「保存した単語」を「単語」に短縮し、
    上部のテーマ切替ボタンはアイコンのみにして、ナビが1行に収まる／横スクロールしないようにする。
    （後続の @media なのでカスケード上、他のブレークポイントより優先される） */
-@media (max-width: 360px) {
+/* 下部ナビの文字を大きくしたぶん、390px未満は短いラベルにして1行に収める */
+@media (max-width: 389px) {
   .label-full {
     display: none;
   }
@@ -6143,7 +6204,9 @@ body.tutorial-open {
   .label-short {
     display: inline;
   }
+}
 
+@media (max-width: 360px) {
   .theme-toggle-text {
     display: none;
   }
@@ -6198,7 +6261,31 @@ body.tutorial-open {
 @media (prefers-reduced-motion: reduce) {
   #quizWord.is-generating { animation: none; }
 }
-</style>
+
+/* iOS は 16px 未満の入力欄で画面が拡大する。クラス指定に負けないように最後に置く */
+@media (max-width: 760px) {
+  select,
+  textarea,
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
+    font-size: 16px !important;
+  }
+}
+
+.theme-toggle-text {
+  white-space: nowrap;
+}
+
+#quizSetupAdvanced > summary {
+  flex-wrap: wrap;
+}
+
+#quizSetupAdvanced .quiz-setup-scope {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+    </style>
   </head>
   <body>
     <main class="shell">
@@ -6249,8 +6336,8 @@ body.tutorial-open {
       <!-- 引き継ぎコードを控えていない間だけ出す帯（設定タブ以外）。設定の中の注意だけでは、
            設定を開かない人が気づけないまま端末の保存が消え、復旧できなくなる。 -->
       <aside id="v2BackupStrip" class="safe-share-strip v2-backup-strip" role="status" hidden>
-        <span>⚠️ 引き継ぎコードがまだ控えられていません。端末の保存が消えると単語を復旧できません。</span>
-        <button id="v2BackupStripButton" class="secondary" type="button">今すぐ保存</button>
+        <span>⚠️ 引き継ぎコードをまだ控えていません</span>
+        <button id="v2BackupStripButton" class="secondary" type="button">控え方を見る</button>
       </aside>
       <aside id="safeShareStrip" class="safe-share-strip" aria-label="安全な共有" hidden>
         <button id="shareToolHeaderButton" type="button"><span data-sync-identity-ui="legacy">🤝 キーなしで安全に共有</span><span data-sync-identity-ui="v2-native" hidden>🤝 このツールを他の人に共有</span></button>
@@ -6302,7 +6389,7 @@ body.tutorial-open {
           <div id="streakCalendar" class="streak-cal" role="group" aria-label="学習カレンダー"></div>
           <div id="streakDayDetail" class="streak-day-detail" role="status"></div>
           <p class="streak-note">
-            学習の記録は、単語ごとに直近50回の解答を個別に保存し、それより前の解答は日ごとの記録に集約して残します。学習カレンダーと、学習量・正答率の推移は、直近50回より前の解答も日別の記録として数えます（単語ごとの保存上限あり）。
+            直近50回より前の解答も、日ごとの記録として数えています。
           </p>
         </div>
         <!-- 成績（統計）: 既存データだけから描く読み取り専用の可視化。renderStatsCharts() が中身を差し込む。 -->
@@ -6914,7 +7001,6 @@ accurate 正確な"
             <p class="eyebrow">各種設定</p>
             <h2 id="settingsTitle">設定</h2>
           </div>
-          <span class="pill subtle">この端末に保存</span>
         </div>
 
         <div id="settingsCodeStatus" class="settings-code-status" hidden>
@@ -7076,7 +7162,7 @@ accurate 正確な"
             <summary>⏬ 単語情報の先読み（任意）</summary>
             <div class="settings-section-body">
               <p class="settings-desc">
-                取り込んだ単語のCEFRレベルと品詞は、<strong>保存した直後にその分だけ</strong>自動で取りに行きます。
+                取り込んだ単語のCEFRレベルと品詞は、<strong>候補の確認画面に出したとき（CEFRのみ）と保存した直後に</strong>自動で取りに行きます。
                 内蔵のサンプル単語帳は通信せずに判定できるので、この設定は
                 貼り付け・写真から入れた単語にだけ関係します。
               </p>
@@ -7170,7 +7256,7 @@ accurate 正確な"
                   </div>
                   <div data-sync-v2-state="migrated" hidden>
                     <h3>引き継ぎコードで他の端末と合流</h3>
-                    <p>この端末は、秘密をURLに載せないV2方式で同期しています。下のコードを安全に保管し、別の端末で同じデータへ合流するときに使ってください。</p>
+                    <p>この端末は、秘密をURLに載せない引き継ぎコードで同期しています。下のコードを安全に保管し、別の端末で同じデータへ合流するときに使ってください。</p>
                   </div>
                   <div id="syncV2CredentialPanel" class="sync-v2-code-panel" hidden>
                     <p><strong>引き継ぎコード</strong></p>
@@ -7376,15 +7462,15 @@ accurate 正確な"
               <ul class="usage-steps">
                 <li data-sync-identity-ui="legacy">単語と成績は、このアプリ専用のサーバー領域に<strong>あなたの個人キー</strong>と紐づけて保存されます。他の人のデータとは分離されており、キーを知らない人には見えません。</li>
                 <li data-sync-identity-ui="legacy">逆に、<strong>個人キー（＝個人リンク）を知っている人はデータを読み書きできます</strong>。「個人リンクをコピー」で得られるリンクにはこのキーが含まれるため、他人に教えたり公開の場に貼ったりしないでください。</li>
-                <li data-sync-identity-ui="v2-native" hidden>単語と成績は、このアプリ専用のV2サーバー領域に保存されます。他の人のデータとは分離され、秘密の引き継ぎコードで保護されます。</li>
+                <li data-sync-identity-ui="v2-native" hidden>単語と成績は、このアプリ専用のサーバー領域に保存されます。他の人のデータとは分離され、秘密の引き継ぎコードで保護されます。</li>
                 <li data-sync-identity-ui="v2-native" hidden><strong>引き継ぎコードを知っている人はデータを読み書きできます</strong>。コードはURLには含まれませんが、他人に教えたり公開の場に貼ったりしないでください。</li>
-                <li><strong>外部辞書への通信：</strong>保存一覧で未判定のCEFR・品詞を補う際は英単語だけをDatamuseへ送ります。「詳しく」で辞書情報を開いた際は英単語をDatamuse・dictionaryapi.dev（応答しないときは予備の freedictionaryapi.com・en.wiktionary.org）へ、語源は en.wiktionary.org へ英単語を送り、取得した英文の和訳をGoogle翻訳・MyMemoryへ送る場合があります。個人キー・成績・単語帳全体はこれらのサービスへ送りません。</li>
+                <li><strong>外部辞書への通信：</strong>候補の確認・編集中と保存後に、未判定のCEFR・品詞を補うため英単語だけをDatamuseへ送ります。「詳しく」で辞書情報を開いた際は英単語をDatamuse・dictionaryapi.dev（応答しないときは予備の freedictionaryapi.com・en.wiktionary.org）へ、語源は en.wiktionary.org へ英単語を送り、取得した英文の和訳をGoogle翻訳・MyMemoryへ送る場合があります。個人キー・成績・単語帳全体はこれらのサービスへ送りません。</li>
                 <li><strong>例文問題の外部通信：</strong>「出さない」では新しい例文を作るための通信はしません。「一部」「全部」または「例文で解く」で新規生成が必要な場合は、開始前の確認後に対象の単語と意味を辞書APIへ、APIキー設定時は選択したAIサービスへ直接送ります。APIキーはWordBankのサーバーへは送りません。</li>
                 <li><strong>古いバージョンが表示されるとき：</strong>アプリを一度終了して開き直してください（スマホならタスク一覧からスワイプで終了、ブラウザならタブを閉じて開き直す）。オフライン用に保存した古い本体が残っていると、通信が一瞬途切れた回にそれが表示されることがあります。開き直せば最新版に入れ替わり、古い保存分は自動で削除されます。単語データや学習の記録には影響しません。</li>
                 <li data-sync-identity-ui="legacy">全データを消すには「全データ削除」（この設定タブの「危険な操作」内）を実行してください。<strong>サーバー側の保存分もあわせて削除状態へ置き換えます。</strong>削除した単語の意味・成績・履歴は30日間「削除済み」として復元用に残ります。長期間オフラインだった別端末から削除語が復活するのを防ぐため、正規化した単語・単語帳ID・削除時刻だけの削除記録は最長90日保持します。これらの期限切れデータは、次にこの個人キーで保存・同期した際に削除されます。長期間まったくアクセスされないサーバー保存分を定期削除する機能は、現在はありません。</li>
-                <li data-sync-identity-ui="legacy">万一、個人キーが他人に知られてしまったら：①「JSONを書き出す」で単語データを保存 → ②この端末のブラウザデータ（サイトデータ）を消してから、個人キーの付いていない新しいリンクで開き直す（新しい個人キーが自動発行されます）→ ③「JSONを読み込む」で単語を戻す、の順で新しいキーに引っ越せます。</li>
-                <li data-sync-identity-ui="v2-native" hidden>全データを消すには「全データ削除」（この設定タブの「危険な操作」内）を実行してください。<strong>サーバー側の保存分もあわせて削除状態へ置き換えます。</strong>削除した単語の意味・成績・履歴は30日間「削除済み」として復元用に残ります。長期間オフラインだった別端末から削除語が復活するのを防ぐため、正規化した単語・単語帳ID・削除時刻だけの削除記録は最長90日保持します。これらの期限切れデータは、次にこのV2保存先で保存・同期した際に削除されます。長期間まったくアクセスされないサーバー保存分を定期削除する機能は、現在はありません。</li>
-                <li data-sync-identity-ui="v2-native" hidden>万一、引き継ぎコードが他人に知られてしまったら、「JSONを書き出す」で単語データを保存し、安全な新しい保存先へ移すまでコードを共有しないでください。</li>
+                <li data-sync-identity-ui="legacy">万一、個人キーが他人に知られてしまったら、「データの保存・引き継ぎ」→「旧方式（個人キー・個人リンク）の操作」の「新しい個人キーを発行」を押してください。単語と成績は引き継がれます。古いリンクを知っている人は、切り替え時点までのデータを引き続き見られます。</li>
+                <li data-sync-identity-ui="v2-native" hidden>全データを消すには「全データ削除」（この設定タブの「危険な操作」内）を実行してください。<strong>サーバー側の保存分もあわせて削除状態へ置き換えます。</strong>削除した単語の意味・成績・履歴は30日間「削除済み」として復元用に残ります。長期間オフラインだった別端末から削除語が復活するのを防ぐため、正規化した単語・単語帳ID・削除時刻だけの削除記録は最長90日保持します。これらの期限切れデータは、次にこの保存先で保存・同期した際に削除されます。長期間まったくアクセスされないサーバー保存分を定期削除する機能は、現在はありません。</li>
+                <li data-sync-identity-ui="v2-native" hidden>万一、引き継ぎコードが他人に知られてしまったら：①「引き継ぎコードもJSONに含める」を外して「JSONを書き出す」→ ②別のブラウザや端末の、まだ使っていないWordBankで「はじめる」→ ③「保存した単語」の「JSONを読み込む」で単語を戻すと、新しい保存先と新しいコードができます。以後は新しい方だけを使ってください。古いコードを知っている人は、それまでのデータを引き続き見られます。</li>
               </ul>
               <p class="settings-desc">品質改善のため、匿名の利用回数とエラー情報を WordBank 自身のサーバー（このサイトの /api/telemetry）へ送ります。送るのは「どの機能を何回使ったか」「エラーの文と発生位置（URLのクエリと、個人キー・引き継ぎコードの形は伏せてから送ります）」「アプリのバージョン」で、単語や成績のデータそのものは送りません。外部の解析サービスには送りません。</p>
               <label class="settings-check">
@@ -7428,8 +7514,8 @@ accurate 正確な"
                 <li><strong>確認</strong>：取り込んだ候補をチェックして「保存」。保存先の単語帳も選べます。</li>
                 <li><strong>クイズ</strong>：保存した単語で意味の4択クイズ。出題する<strong>単語帳</strong>と<strong>範囲（番号）</strong>を選べます（「範囲」ボタンで指定。未指定は全部）。</li>
                 <li><strong>保存した単語</strong>：一覧・検索（単語/意味の両方向）・番号で範囲選択し、選んだ単語をまとめて出題・削除できます。</li>
-                <li><strong>設定</strong>：「JSONバックアップ」から単語・成績・単語帳を書き出せます。</li>
-                <li data-sync-identity-ui="legacy"><strong>同期・引き継ぎ</strong>：データは自動でサーバー保存。別端末で使うには「<strong>個人リンクをコピー</strong>」して、その端末でリンクを開きます。端末で内容がずれたら「端末ごとに単語が違うとき」で手動修復。</li>
+                <li><strong>設定</strong>：「バックアップと書き出し」の「JSONを書き出す」から単語・成績・単語帳を書き出せます。</li>
+                <li data-sync-identity-ui="legacy"><strong>同期・引き継ぎ</strong>：データは自動でサーバー保存。別端末で使うには、設定の「データの保存・引き継ぎ」にある引き継ぎコードを使うのがおすすめです（従来の個人リンクも使えます）。端末で内容がずれたら「端末ごとに単語が違うとき」で手動修復。</li>
                 <li data-sync-identity-ui="v2-native" hidden><strong>同期・引き継ぎ</strong>：データは自動でサーバー保存。別端末では、設定の「🔑 引き継ぎコード（おすすめの引き継ぎ方法）」にある引き継ぎコードで合流します。</li>
               </ol>
               <div class="usage-ocr">
@@ -7497,10 +7583,11 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.177</span>
+        <span class="app-footer-version">バージョン 1.0.178</span>
         <span class="app-footer-note">
           ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
         </span>
+        <span class="app-footer-note">匿名の利用回数とエラー情報を送信しています（設定でOFFにできます）。</span>
       </footer>
     </main>
 
@@ -7508,6 +7595,7 @@ accurate 正確な"
       <section
         id="tutorialDialog"
         class="tutorial-dialog"
+        tabindex="-1"
         role="dialog"
         aria-modal="true"
         aria-labelledby="tutorialTitle"
@@ -7533,6 +7621,7 @@ accurate 正確な"
       <section
         id="recoveryPromptDialog"
         class="tutorial-dialog"
+        tabindex="-1"
         role="dialog"
         aria-modal="true"
         aria-labelledby="recoveryPromptTitle"
@@ -7540,35 +7629,31 @@ accurate 正確な"
       >
         <div>
           <p class="tutorial-kicker">はじめに確認</p>
-          <h2 id="recoveryPromptTitle">以前にWordBankを使っていましたか？</h2>
+          <h2 id="recoveryPromptTitle">以前に使っていましたか？</h2>
           <div id="recoveryPromptText">
             <p>
-              <strong>初めての方は「新しく始める」を選んでください。</strong>サンプル単語帳ですぐにクイズを試せます。
-            </p>
-            <p>
-              以前使っていたのに単語が見当たらない場合は、端末側の保存が消えた可能性があります。
-              データ自体はサーバーに残っていることが多く、「コードで復元」などで戻せます。
+              <strong>初めての方は「はじめる」を押してください。</strong>以前のデータは「以前のデータを引き継ぐ」で戻せます。
             </p>
             <details class="recovery-prompt-more">
-              <summary>戻し方を詳しく見る</summary>
+              <summary>戻し方を詳しく</summary>
+              <p>
+                単語が見当たらないときは、端末側の保存が消えた可能性があります。データはサーバーに残っていることが多く、戻せます。
+                「はじめる」を選んでもサーバーの以前のデータは消えず、あとから設定の「データの保存・引き継ぎ」で復元できます。
+              </p>
               <ul class="recovery-prompt-list">
-                <li><strong>引き継ぎコード</strong>を控えている（テキスト・JSON・iPhoneのパスワード）→「コードで復元」から貼り付けるか、入力欄でパスワードの自動入力を使います。</li>
+                <li><strong>引き継ぎコード</strong>を控えている（テキスト・JSON・iPhoneのパスワード）→「以前のデータを引き継ぐ」から貼り付けるか、入力欄でパスワードの自動入力を使います。</li>
                 <li><strong>同期していた別の端末</strong>がある → その端末の設定で引き継ぎコードを表示し、この端末に入力します。</li>
                 <li><strong>個人リンク</strong>（…?w=… のURL）をブックマーク等に残している → そのリンクを開き直します。</li>
               </ul>
+              <p>
+                <strong>別の端末に単語が残っている方へ：この端末の新しいコードを別端末に入れる（逆向き）と、別端末の単語も消えるので、しないでください。</strong>
+              </p>
             </details>
-            <p>
-              <strong>別の端末に単語が残っている方へ：この端末の新しいコードを別端末に入れる（逆向き）と、別端末の単語も消えるので、しないでください。</strong>
-            </p>
-            <p class="v2-announce-note">
-              「新しく始める」を選んでも、サーバー側の以前のデータは消えません。
-              あとからでも設定の「データの保存・引き継ぎ」で復元できます。
-            </p>
           </div>
         </div>
         <div class="tutorial-actions">
-          <button id="recoveryPromptRestoreButton" class="ghost" type="button">コードで復元</button>
-          <button id="recoveryPromptNewButton" type="button">新しく始める</button>
+          <button id="recoveryPromptNewButton" type="button">はじめる</button>
+          <button id="recoveryPromptRestoreButton" class="ghost" type="button">以前のデータを引き継ぐ</button>
         </div>
       </section>
     </div>
@@ -7577,6 +7662,7 @@ accurate 正確な"
       <section
         id="v2AnnounceDialog"
         class="tutorial-dialog"
+        tabindex="-1"
         role="dialog"
         aria-modal="true"
         aria-labelledby="v2AnnounceTitle"
@@ -7611,7 +7697,10 @@ accurate 正確な"
     </div>
 
     <p id="saveNotice" class="status save-notice" role="status" aria-live="polite" aria-atomic="true" hidden></p>
-    <p id="otherTabNotice" class="status other-tab-notice" role="alert" hidden>このアプリを別のタブでも開いています。両方で操作すると、片方の変更が消えることがあります。使わないタブを閉じてください。</p>
+    <div id="otherTabNotice" class="status other-tab-notice" hidden>
+      <p role="alert">このアプリを別のタブでも開いています。両方で操作すると、片方の変更が消えることがあります。使わないタブを閉じてください。</p>
+      <button id="otherTabNoticeClose" class="ghost mini" type="button">閉じる</button>
+    </div>
 
     <script>
 // iPhone の Safari は file:// で開くと localStorage / sessionStorage に
@@ -7683,7 +7772,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.177";
+  const APP_REV = "1.0.178";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -19760,13 +19849,22 @@ function trapDialogTab(dialog, event) {
   }
 }
 
+// モーダルが開いている間は背面をスクロールも操作もできなくする。
+// 毎回いまの表示状態から決め直すので、解除し忘れで画面全体が固まることがない。
+function syncModalState() {
+  const open = Boolean(document.querySelector(".tutorial-backdrop:not([hidden])"));
+  document.body.classList.toggle("tutorial-open", open);
+  const main = document.querySelector("main");
+  if (main) main.inert = open;
+}
+
 function showTutorial() {
   if (!elements.tutorialBackdrop) return;
   tutorialReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   tutorialStepIndex = 0;
   renderTutorialStep();
   elements.tutorialBackdrop.hidden = false;
-  document.body.classList.add("tutorial-open");
+  syncModalState();
   elements.tutorialNextButton?.focus();
 }
 
@@ -19777,7 +19875,7 @@ function completeTutorial() {
     // 保存不可環境では、このセッション中だけ閉じられればよい。
   }
   if (elements.tutorialBackdrop) elements.tutorialBackdrop.hidden = true;
-  document.body.classList.remove("tutorial-open");
+  syncModalState();
   tutorialReturnFocus?.focus?.();
   tutorialReturnFocus = null;
 }
@@ -19807,7 +19905,7 @@ function dismissV2Announce() {
     // 保存不可環境では、このセッション中だけ閉じられればよい
   }
   if (elements.v2AnnounceBackdrop) elements.v2AnnounceBackdrop.hidden = true;
-  document.body.classList.remove("tutorial-open");
+  syncModalState();
   v2AnnounceReturnFocus?.focus?.();
   v2AnnounceReturnFocus = null;
 }
@@ -19832,7 +19930,7 @@ function maybeShowV2Announce() {
   if (!shouldShowV2Announce()) return;
   v2AnnounceReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   elements.v2AnnounceBackdrop.hidden = false;
-  document.body.classList.add("tutorial-open");
+  syncModalState();
   elements.v2AnnounceOpenButton?.focus();
   trackUsage("v2-announce-shown");
 }
@@ -19844,8 +19942,7 @@ elements.v2AnnounceLaterButton?.addEventListener("click", () => {
 elements.v2AnnounceOpenButton?.addEventListener("click", () => {
   trackUsage("v2-announce-open");
   dismissV2Announce();
-  const settingsTab = document.querySelector('[data-step-tab="settings"]');
-  if (settingsTab instanceof HTMLElement) settingsTab.click();
+  setActiveStep("settings");
   const syncSection = document.querySelector('[data-settings-section="sync"]');
   if (syncSection) syncSection.open = true;
   if (elements.syncV2Section) elements.syncV2Section.open = true;
@@ -19905,7 +20002,7 @@ function maybeShowInitialTutorial() {
   // 個人リンクや保存済み同期IDがある場合は、この直後の非同期pullで単語が戻る可能性がある。
   // 取得前の一時的な0件を「初回」と誤判定しないよう、自動表示は完全な新規入口だけに限る。
   if (!completed && !hasExistingSyncIdentity && appState.words.length === 0) {
-    // 保存が消えた既存利用者もここに来る。復元の案内を先に出し、「新しく始める」でチュートリアルへ。
+    // 保存が消えた既存利用者もここに来る。復元の案内を先に出し、「はじめる」でチュートリアルへ。
     if (!showRecoveryPrompt()) showTutorial();
   }
 }
@@ -19917,8 +20014,10 @@ function showRecoveryPrompt() {
   if (!elements.recoveryPromptBackdrop) return false;
   recoveryPromptReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   elements.recoveryPromptBackdrop.hidden = false;
-  document.body.classList.add("tutorial-open");
-  elements.recoveryPromptNewButton?.focus();
+  syncModalState();
+  // ボタンへ移しても見出しが画面外へ流れないように、先頭を見せたままにする
+  elements.recoveryPromptNewButton?.focus({ preventScroll: true });
+  if (elements.recoveryPromptDialog) elements.recoveryPromptDialog.scrollTop = 0;
   return true;
 }
 
@@ -19926,7 +20025,7 @@ function dismissRecoveryPrompt() {
   // 表示だけで終わる自動アクセスを数えないよう、閉じたときに記録する。
   trackUsage("recovery-prompt-shown");
   if (elements.recoveryPromptBackdrop) elements.recoveryPromptBackdrop.hidden = true;
-  document.body.classList.remove("tutorial-open");
+  syncModalState();
   recoveryPromptReturnFocus?.focus?.();
   recoveryPromptReturnFocus = null;
 }
@@ -19955,14 +20054,18 @@ elements.recoveryPromptDialog?.addEventListener("keydown", (event) => {
 
 // 設定タブの同期セクションを開き、引き継ぎコードの欄まで送る（復元案内と上部の帯から使う）
 function openSyncV2Section() {
-  const settingsTab = document.querySelector('[data-step-tab="settings"]');
-  if (settingsTab instanceof HTMLElement) settingsTab.click();
+  setActiveStep("settings");
   const syncSection = document.querySelector('[data-settings-section="sync"]');
   if (syncSection) syncSection.open = true;
   if (elements.syncV2Section) elements.syncV2Section.open = true;
   elements.syncV2Section?.scrollIntoView?.({ behavior: "smooth", block: "start" });
 }
 elements.v2BackupStripButton?.addEventListener("click", openSyncV2Section);
+
+// 閉じたあとも、新しいタブが増えたらまた出す（startOtherTabWatch 側）
+document.querySelector("#otherTabNoticeClose")?.addEventListener("click", () => {
+  elements.otherTabNotice.hidden = true;
+});
 
 elements.settingsCodeStatusButton?.addEventListener("click", openSyncV2Section);
 
@@ -20041,11 +20144,12 @@ function setActiveStep(id, options = {}) {
   if (options.persist !== false) saveSetting(ACTIVE_STEP_KEY, nextId);
   if (options.sound !== false && previousId && previousId !== nextId) playSound("tap");
 
-  // スマホでは、タブを押したあと切り替わった画面が画面外に出ないよう、
-  // タブ列を画面上部までスクロールして新しいステップを見えるようにする。
-  if (options.scroll) {
+  // タブを押して別の画面へ移ったときは、その画面の先頭から見せる（同じタブの押し直しでは動かさない）。
+  if (options.scroll && previousId !== nextId) {
     const nav = elements.stepTabs[0]?.closest(".step-tabs");
-    nav?.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
+    // スマホの下部固定ナビは scrollIntoView では動かないので、ページの先頭へ戻す。
+    if (nav && getComputedStyle(nav).position === "fixed") window.scrollTo({ top: 0, behavior: "instant" });
+    else nav?.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
   }
 }
 
@@ -22288,7 +22392,7 @@ function renderV2CredentialUi() {
   // （isV2Nativeが真のときは必ずactiveも真なので、下のapplySyncIdentityUiのlegacy一括切替と
   // 矛盾しない。移行済み側の「引き継ぎコードで他の端末と合流」は逆にactiveがあるときだけ出す）。
   document.querySelectorAll('[data-sync-v2-state="unmigrated"]').forEach((element) => {
-    element.hidden = Boolean(active);
+    element.hidden = Boolean(active) || !syncRequestRoute().legacyId;
   });
   document.querySelectorAll('[data-sync-v2-state="migrated"]').forEach((element) => {
     element.hidden = !active;
@@ -22299,12 +22403,16 @@ function renderV2CredentialUi() {
 function applySyncIdentityUi(identity = syncRequestRoute()) {
   // 同期先が変わるたびに、AIキーの同期トグルを出せるか見直す。
   refreshAiKeySyncToggleVisibility();
-  const isV2Native = Boolean(identity?.isV2Native);
+  // 単語が無く同期先もまだ無い端末は、新方式の画面にする。?w= で開いて判断を保留中のときは旧方式の警告を残す。
+  const noIdentity = !identity?.isV2Native && !identity?.legacyId && !identity?.roomId &&
+    !/[?&](w|wordsnap|syncId)=/.test(window.location.search);
+  const isV2Native = Boolean(identity?.isV2Native) || noIdentity;
   // data-sync-v2-state付きの要素はrenderV2CredentialUi()がactiveの有無で出し分けるため、
   // ここでのlegacy/v2-native一括切替からは除く（移行済み利用者はlegacy扱いのままだが、
   // 「これから移行できます」の勧誘は出したくない＝ここで一律にhidden=falseへ戻されると困る）。
   document.querySelectorAll('[data-sync-identity-ui="legacy"]:not([data-sync-v2-state])').forEach((element) => {
-    element.hidden = isV2Native;
+    // 個人キーだけ控えている人の戻り口（キーの貼り付け）は、同期先が無い端末でも残す。
+    element.hidden = isV2Native && !(noIdentity && element.closest(".sync-legacy-tools"));
   });
   document.querySelectorAll('[data-sync-identity-ui="v2-native"]:not([data-sync-v2-state])').forEach((element) => {
     element.hidden = !isV2Native;
@@ -22324,6 +22432,8 @@ function applySyncIdentityUi(identity = syncRequestRoute()) {
       applySafeShareCollapsed(safeShareCollapsed);
     }
   }
+  // 個人キーがあとから決まったときに、移行の欄を出し直す。
+  if (typeof renderV2CredentialUi === "function") renderV2CredentialUi();
 }
 
 async function readJsonResponse(response) {
@@ -22579,7 +22689,7 @@ async function joinV2Room() {
     if (!confirmed) {
       v2JoinConfirm = { roomId: credential.roomId, at: Date.now() };
       setV2Status(
-        "この端末はすでに別の新方式データと同期しています。現在の引き継ぎコードを控えたうえで、30秒以内にもう一度「このコードで合流」を押すと切り替えます。",
+        "この端末はすでに別の引き継ぎコードのデータと同期しています。現在の引き継ぎコードを控えたうえで、30秒以内にもう一度「このコードで合流」を押すと切り替えます。",
         "error",
       );
       return;
@@ -22670,7 +22780,7 @@ async function adoptV2Room(credential, { onBeforeReplace } = {}) {
     // 起動時の「単語を追加すると…」などが次の同期まで残らないようにする。
     setSyncStatus("✓ 引き継ぎコードの同期先とそろいました。", "live");
     setV2Status(
-      `✓ 新方式のデータに合流しました（${appState.words.length}語）。合流前のこの端末には ${localWordCount}語 がありました。`,
+      `✓ 引き継ぎコードのデータに合流しました（${appState.words.length}語）。合流前のこの端末には ${localWordCount}語 がありました。`,
       "live",
     );
     return active;
@@ -23130,7 +23240,8 @@ function initV2SyncUi() {
         : "✓ この端末は新方式（V2）で同期しています。",
       "live",
     );
-  } else if (credential?.status === "pending") {
+  } else if (credential?.status === "pending" && syncRequestRoute().legacyId) {
+    // 個人キーが無い端末は2つのボタンが隠れるので、押してとは案内しない。
     setV2Status("前回の操作を再試行できます。「新方式へ移行」または「新方式（V2）で発行」を押してください。");
   }
   elements.syncV2UpgradeButton?.addEventListener("click", () => upgradeToV2());
@@ -23537,7 +23648,7 @@ function ensurePasskeyDialog() {
   backdrop.className = "tutorial-backdrop";
   backdrop.hidden = true;
   backdrop.innerHTML =
-    '<section id="passkeyDialog" class="tutorial-dialog" role="dialog" aria-modal="true"' +
+    '<section id="passkeyDialog" class="tutorial-dialog" tabindex="-1" role="dialog" aria-modal="true"' +
     ' aria-labelledby="passkeyDialogTitle" aria-describedby="passkeyDialogText">' +
     '<div><p class="tutorial-kicker">パスキーで復元</p><h2 id="passkeyDialogTitle"></h2><p id="passkeyDialogText"></p></div>' +
     '<div class="tutorial-actions passkey-dialog-actions"></div></section>';
@@ -23576,7 +23687,7 @@ function askPasskeyDialog({ title, text, choices, returnFocus = null }) {
   passkeyDialogReturnFocus = returnFocus || passkeyFocusOrigin ||
     (document.activeElement instanceof HTMLElement ? document.activeElement : null);
   elements.passkeyDialogBackdrop.hidden = false;
-  document.body.classList.add("tutorial-open");
+  syncModalState();
   buttons[0]?.focus();
   return new Promise((resolve) => {
     passkeyDialogResolve = resolve;
@@ -23589,7 +23700,7 @@ function closePasskeyDialog(value) {
   passkeyDialogResolve = null;
   if (elements.passkeyDialogBackdrop) elements.passkeyDialogBackdrop.hidden = true;
   // ほかのモーダル（チュートリアル・お知らせ・復元案内）が開いていれば、背景のスクロール止めは外さない。
-  if (!document.querySelector(".tutorial-backdrop:not([hidden])")) document.body.classList.remove("tutorial-open");
+  syncModalState();
   passkeyDialogReturnFocus?.focus?.();
   passkeyDialogReturnFocus = null;
   resolve(value);
@@ -24064,7 +24175,7 @@ function addRecoveryPromptPasskeyButton() {
   button.className = "secondary";
   button.textContent = "パスキーで復元";
   button.disabled = !recoverPersistedSettled;
-  restore.before(button);
+  restore.after(button);
   elements.recoveryPromptPasskeyButton = button;
   button.addEventListener("click", () => {
     dismissRecoveryPrompt();
@@ -26315,6 +26426,7 @@ function startOtherTabWatch() {
       channel = new BroadcastChannel("wordsnap-tabs");
       channel.onmessage = ({ data }) => {
         if (typeof data?.id !== "string" || data.id === id) return;
+        const before = otherTabs.size;
         switch (data.type) {
           case "hello":
             otherTabs.add(data.id);
@@ -26329,7 +26441,8 @@ function startOtherTabWatch() {
           default:
             return;
         }
-        otherTabNotice.hidden = otherTabs.size === 0;
+        if (otherTabs.size === 0) otherTabNotice.hidden = true;
+        else if (otherTabs.size > before) otherTabNotice.hidden = false;
       };
       channel.postMessage({ type: "hello", id });
       return channel;
@@ -30302,6 +30415,15 @@ function renderSavedWords() {
   }
   if (elements.savedNumberJump) {
     elements.savedNumberJump.max = String(Math.max(1, words.length));
+  }
+
+  // 単語が1つも無いときは、使えない道具を出さない。
+  for (const tool of [
+    elements.bulkActionsToggle,
+    elements.wordSearchInput?.closest?.(".word-search"),
+    elements.wordSortSelect?.closest?.(".list-tools"),
+  ]) {
+    if (tool) tool.hidden = appState.words.length === 0;
   }
 
   if (words.length === 0) {

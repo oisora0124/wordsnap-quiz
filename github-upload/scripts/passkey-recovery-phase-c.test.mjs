@@ -87,7 +87,7 @@ function passkeyInitSandbox({ publicKeyCredential, uvpaa = true } = {}) {
     window: { location: { protocol: "https:" } },
     document: { createElement: (tag) => { created.push(tag); return fakeNode(); }, body: fakeNode() },
     fetch: (url) => { fetched.push(url); return Promise.reject(new Error("no")); },
-    elements: { syncV2Section: { after() {} }, recoveryPromptRestoreButton: { before() {} } },
+    elements: { syncV2Section: { after() {} }, recoveryPromptRestoreButton: { after() {} } },
     syncServerAvailable: () => true,
   };
   if (publicKeyCredential) {
@@ -1345,12 +1345,13 @@ test("中7/18: ダイアログを閉じても、ほかのモーダルが開い�
   const ctx = {
     elements: { passkeyDialogBackdrop: { hidden: false } },
     document: {
-      body: { classList: { remove: (c) => classes.delete(c) } },
+      body: { classList: { toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)) } },
       querySelector: () => (otherOpen ? {} : null),
     },
   };
   run(ctx, [
     "let passkeyDialogResolve = () => {}; let passkeyDialogReturnFocus = { focus: () => globalThis.__focused.push(1) };",
+    extractFunction("syncModalState"),
     extractFunction("closePasskeyDialog"),
   ]);
   ctx.__focused = focused;

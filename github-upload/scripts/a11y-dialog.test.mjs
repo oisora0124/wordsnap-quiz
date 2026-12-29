@@ -197,7 +197,7 @@ test("モーダルは開くときにフォーカスを移し、閉じるとき�
     const openSrc = extractFunction(open);
     const closeSrc = extractFunction(close);
     assert.ok(openSrc.includes(`${saved} =`), `${open} が戻り先を保存していない`);
-    assert.ok(openSrc.includes(".focus()"), `${open} がダイアログへフォーカスを移していない`);
+    assert.match(openSrc, /\.focus\(/, `${open} がダイアログへフォーカスを移していない`);
     assert.ok(closeSrc.includes(`${saved}?.focus?.()`), `${close} がフォーカスを戻していない`);
   }
 });

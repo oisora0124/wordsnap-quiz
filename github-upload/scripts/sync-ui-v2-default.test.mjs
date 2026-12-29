@@ -364,6 +364,7 @@ function credentialUiSandbox({ credential = null, v2Busy = false } = {}) {
     readV2Credential: () => credential,
     v2TransferCode: () => "",
     renderV2RecoveryNotice() {},
+    syncRequestRoute: () => ({ legacyId: "legacy123" }),
     document: makeFakeDocument([unmigratedEl, migratedEl]),
   };
   const source = [extractFunction("renderV2CredentialUi"), "globalThis.__render = renderV2CredentialUi;"].join("\n\n");
@@ -398,4 +399,26 @@ test("renderV2CredentialUi: pending状態（activeではない）でもunmigrate
   context.__render();
   assert.equal(unmigratedEl.hidden, false);
   assert.equal(migratedEl.hidden, true);
+});
+
+test("発行が途中の端末: 再試行の案内は、押せるボタンがある（個人キーがある）ときだけ出す", () => {
+  for (const [legacyId, count] of [["", 0], ["abc123", 1]]) {
+    const messages = [];
+    const context = {
+      elements: {},
+      renderV2CredentialUi() {},
+      readV2Credential: () => ({ status: "pending" }),
+      syncRequestRoute: () => ({ legacyId }),
+      setV2Status: (message) => messages.push(message),
+      initPasskeyUi() {},
+    };
+    vm.runInNewContext(`${extractFunction("initV2SyncUi")}\ninitV2SyncUi();`, context);
+    assert.equal(messages.length, count, `legacyId=${JSON.stringify(legacyId)}`);
+  }
+});
+
+test("別の引き継ぎコードで合流するときの確認文に「新方式」を出さない", () => {
+  const source = extractFunction("joinV2Room");
+  assert.match(source, /すでに別の引き継ぎコードのデータと同期しています/);
+  assert.doesNotMatch(source, /別の新方式データ/);
 });
