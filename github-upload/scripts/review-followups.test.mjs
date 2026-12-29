@@ -292,7 +292,7 @@ test("読み上げボタン: 表示するたびaria-labelとdata-speech-termを�
 // 3. 正答率（累計）
 // ============================================================================
 test("正答率: 表示に「累計」と入り、選んでいる単語帳の全解答から計算する", () => {
-  assert.match(html, /<span id="accuracy" class="pill" title="[^"]*全解答[^"]*">正答率（累計） 0%<\/span>/);
+  assert.match(html, /<span id="accuracy" class="pill" title="[^"]*全解答[^"]*">正答率（累計） —<\/span>/);
   const pieces = [
     "const elements = { accuracy: { textContent: '' } };",
     "const quizSelectedDeckWords = () => [" +

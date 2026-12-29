@@ -931,7 +931,7 @@ test("currentStreakCount: 今日・昨日なら count、それより前は 0（�
   assert.equal(currentStreakCount(streak(key(-1)), key(0)), 5, "昨日");
   assert.equal(currentStreakCount(streak(key(-2)), key(0)), 0, "一昨日");
   assert.equal(currentStreakCount(streak(key(-3)), key(0)), 0, "3日前");
-  assert.equal(currentStreakCount(streak(key(1)), key(0)), 0, "未来の日付は回答時に1日目へ戻るので、表示も0（updateStreakOnAnswer と同じ境界）");
+  assert.equal(currentStreakCount(streak(key(1)), key(0)), 5, "時差などで未来の日付になった記録は継続扱い（updateStreakOnAnswer と同じ境界）");
   assert.equal(currentStreakCount(streak(""), key(0)), 0);
   assert.equal(currentStreakCount(streak(key(0), 0), key(0)), 0);
   assert.equal(currentStreakCount(null, key(0)), 0);
