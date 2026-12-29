@@ -223,6 +223,7 @@ function adoptSandbox({ localWords = [], localTrash = [], remoteState, choose = 
     recordVerifiedSync: () => {},
     setV2JoinUndoVisible: () => {},
     renderAll: () => {},
+    clearSavedList: () => {},
     renderV2CredentialUi: () => {},
     syncStateExceedsLimits: () => false,
     syncShouldCompress: () => false,

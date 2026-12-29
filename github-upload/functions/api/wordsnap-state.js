@@ -980,14 +980,16 @@ async function handleStateRequest(context) {
     // SRS対応stateを一度保存したキーへ、古い版のクライアントが未知フィールドを
     // 落としたstateを上書きするのを防ぐ。1.0.159 以前は版番号が同じ 1 でも trashPurges や
     // historyDaily を落とす。1.0.160 以降は trashPurges を必ず送るので、その有無で見分ける。
+    // 1.8.0 以前が落とす deckDeletions と直した訳の時刻も、1.9.0 以降が必ず送る deckDeletions の有無で見分ける。
     // 最新版クライアントはこの分岐に入らないため、通常PUTでは巨大stateの追加read/decompressは発生しない。
     const incomingLearningVersion = Math.max(
       0,
       Math.floor(Number(state.learningSchemaVersion) || 0),
     );
     const hasTrashPurges = Object.hasOwn(state, "trashPurges");
+    const hasCurrentFields = hasTrashPurges && Object.hasOwn(state, "deckDeletions");
     const hasHistoryDaily = (value) => Boolean(value?.words.some((word) => word?.historyDaily !== undefined));
-    if (incomingLearningVersion < HIGHEST_LEARNING_VERSION || !hasTrashPurges) {
+    if (incomingLearningVersion < HIGHEST_LEARNING_VERSION || !hasCurrentFields) {
       const latest = await readRow(db, syncId);
       if (latest.corrupt) {
         return json({ error: "保存データを読み取れません。自動上書きを中止しました。", code: "corrupt_state" }, 500);
@@ -1000,8 +1002,9 @@ async function handleStateRequest(context) {
       // v1<v2 も同様に）未知フィールド欠落での上書きとみなして拒否する。
       if (incomingLearningVersion < storedLearningVersion
         || (!hasTrashPurges && latest.state && Object.hasOwn(latest.state, "trashPurges"))
+        || (!hasCurrentFields && latest.state && Object.hasOwn(latest.state, "deckDeletions"))
         // 1.0.160 以降でまだ保存されていない部屋でも、1.0.133 より前の版に historyDaily を消させない。
-        || (hasHistoryDaily(latest.state) && !hasHistoryDaily(state))) {
+        || (!hasTrashPurges && hasHistoryDaily(latest.state) && !hasHistoryDaily(state))) {
         // 旧クライアントは data.error をそのまま同期ステータスに表示するため、
         // 機械可読コードは code に分け、error は人間向けの日本語にする。
         return json(
@@ -1058,7 +1061,7 @@ async function handleStateRequest(context) {
           savedUpdatedAt = Number(row.updatedAt);
         }
       }
-    } else if (!hasBase && incomingLearningVersion >= 1 && hasTrashPurges) {
+    } else if (!hasBase && incomingLearningVersion >= 1 && hasCurrentFields) {
       // baseRev 省略 = 強制上書き（「この端末を正にする」）。原子的に rev を進める。
       forcedOverwrite = true;
       const row = await db
@@ -1069,7 +1072,7 @@ async function handleStateRequest(context) {
         savedRev = Number(row.rev);
         savedUpdatedAt = Number(row.updatedAt);
       }
-    } else if (hasTrashPurges || !hasBase || baseRev === current.rev) {
+    } else if (hasCurrentFields || !hasBase || baseRev === current.rev) {
       // 楽観的ロック: 現在の rev が baseRev と一致するときだけ書き込む（原子的 CAS）
       // 旧クライアントは、上の確認のあとに割り込んだ保存を消さないよう、最初に読んだrevisionに固定する。
       const expectedRev = hasBase ? baseRev : current.rev;

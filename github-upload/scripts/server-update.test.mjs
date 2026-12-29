@@ -255,3 +255,30 @@ test("更新のお知らせのボタンは、通知を素通しにする指定�
   assert.match(html, /\.save-notice \{\s*pointer-events: none/);
   assert.match(html, /#updateNotice:not\(\[hidden\]\) \{[^}]*pointer-events: auto/);
 });
+
+test("1.8.0 の保存は、V2 の部屋・強制上書き・新方式へ移した個人キーのどの経路でも deckDeletions を消せない", async () => {
+  const db = createTestDatabase();
+  const env = envFor(db);
+  const current = { ...STATE, deckDeletions: { x: 1 } };
+  const put = (query, state, baseRev) => call(env, query, { method: "PUT", body: { baseRev, state } });
+  assert.equal((await put(`room=${room("a")}&create=1`, current)).status, 200);
+  assert.equal((await put("sync=old-key", current, 0)).status, 200);
+  const upgraded = await call(env, "sync=old-key&op=upgrade", { method: "PUT", body: { roomId: room("b") } });
+  assert.equal(upgraded.status, 200);
+  for (const [query, baseRev] of [
+    [`room=${room("a")}`, 1], [`room=${room("a")}&force=1`], [`room=${room("a")}&op=upgrade`, 1],
+    ["sync=old-key", 1], ["sync=old-key"], ["sync=old-key&force=1"],
+    [`room=${room("b")}`, 1], [`room=${room("b")}&force=1`],
+  ]) {
+    const refused = await put(query, STATE, baseRev);
+    assert.equal(refused.status, 409, query);
+    assert.equal(refused.data.code, "downgrade_conflict", query);
+  }
+  // 作成のやり直しは、既にある部屋の中身を変えない
+  assert.equal((await put(`room=${room("a")}&create=1`, STATE)).status, 200);
+  for (const query of [`room=${room("a")}`, `room=${room("b")}`, "sync=old-key"]) {
+    const { data } = await call(env, query);
+    assert.deepEqual([data.stateRev, data.state.deckDeletions], [1, { x: 1 }], query);
+  }
+  db.close();
+});

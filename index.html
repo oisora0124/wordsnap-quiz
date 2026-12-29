@@ -2634,7 +2634,7 @@ html::view-transition {
 .save-notice[data-state="error"],
 .other-tab-notice {
   border-color: color-mix(in srgb, var(--danger) 55%, var(--line));
-  background: var(--danger-soft);
+  background: linear-gradient(var(--danger-soft), var(--danger-soft)), var(--bg); /* 下の文字を透かさない */
   color: var(--danger-text);
 }
 
@@ -4630,6 +4630,39 @@ body.quiz-active .v2-backup-strip {
   padding: 2px 12px 12px;
   border-top: 1px solid var(--line);
   animation: rise 220ms ease both;
+}
+
+.meaning-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.meaning-edit input {
+  flex: 1 1 8rem;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0.5rem 0.7rem;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  font-size: 16px;
+}
+
+.meaning-edit p {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.meaning-error:empty {
+  display: none;
+}
+
+.meaning-error {
+  color: var(--danger-text);
 }
 
 .enrich-hint {
@@ -7631,7 +7664,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.8.0</span>
+        <span class="app-footer-version">バージョン 1.9.0</span>
         <span class="app-footer-note">
           新しい版が出ると画面でお知らせします。出ないときは、アプリを一度終了して開き直してください。
         </span>
@@ -7825,7 +7858,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.8.0";
+  const APP_REV = "1.9.0";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -18773,6 +18806,10 @@ const REVIEW_EVENTS_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 const TUTORIAL_COMPLETE_KEY = "wordsnap-tutorial-complete:v1";
 const SAFE_SHARE_COLLAPSED_KEY = "wordsnap-safe-share-collapsed:v1";
 const SYNC_ID_KEY = "wordsnap-sync-id:v1";
+// 同期先の切り替え中の印。読み込み直しで「新しいキー＋前の単語」のまま起動しないようにする。
+const SYNC_SWITCH_KEY = "wordsnap-sync-switching:v1";
+// 切り替え先の内容を読み込んだが、端末への保存をまだ確かめていない切り替え先。
+let loadedSwitchTarget = "";
 const SYNC_ACCESS_KEY = "wordsnap-sync-access-key:v1";
 // V2資格情報はlegacyのID・アクセスキーと混ぜない。これがshadow room防止の境界。
 const SYNC_V2_CREDENTIAL_KEY = "wordsnap-sync-credential:v2";
@@ -18805,6 +18842,8 @@ let activeStepId = "import";
 // 案1: 非表示パネルの「要再描画」フラグ。データが変わったら全パネルを dirty にし、
 // 表示中のパネルだけ即時描画。残りはタブ切替の瞬間に描画してフラグを下ろす。
 const dirtyPanels = new Set();
+// 日本語変換中の訳の欄。この間は一覧を作り直さない（作り直すと変換が切れる）。
+let composingMeaningInput = null;
 // 案2: 保存一覧を一度にDOM化する件数。超えた分は「さらに表示」ボタンで追加描画する。
 const SAVED_LIST_PAGE_SIZE = 100;
 // 案2: 現在DOM化する上限件数（検索・並び替え・フィルタ・単語帳が変わると先頭に戻す）
@@ -20617,6 +20656,13 @@ function compactStateForStorage(state) {
 // Writes the app state to localStorage AND the IndexedDB mirror, stamped with
 // a save time so we can tell which copy is newer when recovering.
 function persistAppState(options = {}) {
+  // 同期先が別のタブで変わったタブの古い内容で、端末の保存を上書きしない（storage イベントが届く前も）。
+  if (typeof syncTargetHalted !== "undefined" && syncTargetHalted) return;
+  if (typeof personalKeyChangedElsewhere === "function" && personalKeyChangedElsewhere()) {
+    haltSyncForForeignTarget();
+    return;
+  }
+  const switchTarget = typeof loadedSwitchTarget === "string" ? loadedSwitchTarget : "";
   if (typeof beginLocalPersist === "function") beginLocalPersist(options);
   appState.deletions = sanitizeDeletions(appState.deletions, Date.now());
   appState.trash = sanitizeTrash(appState.trash, Date.now());
@@ -20632,7 +20678,9 @@ function persistAppState(options = {}) {
   }
   // 通常は何も表示しない。localStorageとIndexedDBの両方が失敗した場合だけ、
   // 最新の保存試行について警告する（古い非同期結果で表示を巻き戻さない）。
+  if (localSaved && switchTarget) clearSyncSwitchMark(switchTarget);
   const finishStorageCheck = (idbSaved) => {
+    if (idbSaved && switchTarget) clearSyncSwitchMark(switchTarget);
     if (writeGeneration !== storageWriteGeneration) return;
     showRuntimeStorageWarning(!localSaved && !idbSaved);
   };
@@ -20728,6 +20776,12 @@ function resumeHeldSync() {
 
 
 async function persistAppStateCheckedOnce(options) {
+  if (typeof syncTargetHalted !== "undefined" && syncTargetHalted) return false;
+  if (typeof personalKeyChangedElsewhere === "function" && personalKeyChangedElsewhere()) {
+    haltSyncForForeignTarget();
+    return false;
+  }
+  const switchTarget = typeof loadedSwitchTarget === "string" ? loadedSwitchTarget : "";
   appState.deletions = sanitizeDeletions(appState.deletions, Date.now());
   appState.trash = sanitizeTrash(appState.trash, Date.now());
   appState.savedAt = Date.now();
@@ -20740,6 +20794,8 @@ async function persistAppStateCheckedOnce(options) {
   } catch {
     // IndexedDB側の完了を待って、両方失敗かを下で確定する。
   }
+  // IndexedDB を待つ間に読み込み直されても、そろっている切り替え先を途中扱いにしない。
+  if (localSaved && switchTarget) clearSyncSwitchMark(switchTarget);
   let idbSaved = false;
   let idbTimer = 0;
   let idbWrite = null;
@@ -20779,6 +20835,7 @@ async function persistAppStateCheckedOnce(options) {
     idbWrite
       .then((lateSaved) => {
         if (lateSaved !== true || writeGeneration !== storageWriteGeneration) return;
+        if (typeof syncTargetHalted !== "undefined" && syncTargetHalted) return;
         return idb.set(STORAGE_KEY, JSON.stringify(compactStateForStorage(appState)));
       })
       .catch(() => {});
@@ -20795,6 +20852,7 @@ function defaultState() {
     activeDeckId: "all",
     savedAt: 0,
     deletions: {},
+    deckDeletions: Object.create(null),
     trash: [],
     trashPurges: {},
     streak: { count: 0, last: "" },
@@ -21002,12 +21060,21 @@ function deletionKeyForWord(word) {
   return `${word.deckId || ""} ${normalizeTerm(word.term)}`;
 }
 
+// 削除記録の時刻。合流は追加・学習・訳の時刻が削除より新しい語を残すので、時計の進んだ端末で付いた
+// 先の時刻にも負けない値にする。ゴミ箱の時刻は期限と完全削除の照合に使うため、実際に消した時刻のまま。
+// 戻す語の追加時刻（revivedAddedAtIso は1年先まで）が必ず超えられるよう、1年より手前で止める。
+function deletionTimeFor(word) {
+  const now = Date.now();
+  const latest = Math.max(now, wordAddedMs(word), wordProgressMs(word), word.meaningUpdatedAt || 0);
+  return Math.min(latest, now + 364 * DAY_MS);
+}
+
 // この端末で単語を削除したことを記録する
 function recordDeletion(word) {
   if (!word || !word.term) return;
   const deletedAt = Date.now();
   if (!appState.deletions || typeof appState.deletions !== "object") appState.deletions = {};
-  appState.deletions[deletionKeyForWord(word)] = deletedAt;
+  appState.deletions[deletionKeyForWord(word)] = deletionTimeFor(word);
   addWordToTrash(word, deletedAt);
 }
 
@@ -21111,6 +21178,7 @@ function normalizeState(state) {
     activeDeckId,
     savedAt: nonNegativeNumber(source.savedAt),
     deletions: sanitizeDeletions(source.deletions, now),
+    deckDeletions: sanitizeDeletions(source.deckDeletions, now), // 単語帳ID → 削除時刻
     trash: sanitizeTrash(source.trash, now, trashPurges),
     trashPurges,
     streak: normalizeStreak(source.streak),
@@ -21146,6 +21214,11 @@ function normalizeWord(word) {
     history: folded.history,
     historyDaily: folded.historyDaily,
     learning: normalizeLearning(w),
+    // 訳を直した語だけが持つ。合流や編集で足す位置（末尾）にそろえないと、同じ内容が「変化あり」になる。
+    // 進んだ時計の時刻も切り詰めない（切り詰めると、後の訂正が相手の時刻を超えられず消える）。
+    ...(nonNegativeInteger(w.meaningUpdatedAt)
+      ? { meaningUpdatedAt: nonNegativeInteger(w.meaningUpdatedAt) }
+      : {}),
   };
 }
 
@@ -22373,6 +22446,11 @@ let lastVerifiedSyncHasWords = false;
 // wordCount は「その時点でサーバー側に入っていると確認できた語数」を渡す。
 function recordVerifiedSync(targetId, wordCount) {
   if (!targetId) return;
+  // この同期先とそろった。切り替えの印は、端末にも保存できたときだけ persistAppState が消す。
+  if (typeof readSyncSwitchMark === "function" && readSyncSwitchMark()?.to === targetId) {
+    loadedSwitchTarget = targetId;
+    persistAppState({ sync: false });
+  }
   lastVerifiedSyncTarget = targetId;
   lastVerifiedSyncHasWords = Number(wordCount) > 0;
   renderV2RecoveryNotice();
@@ -22876,6 +22954,7 @@ async function adoptV2Room(credential, { onBeforeReplace } = {}) {
     // 端末表示を切り替える。以後の通常同期はactive資格情報で行う。
     syncState.applyingRemote = true;
     try {
+      clearSavedList();
       appState = normalizeState(adopted.state || defaultState());
       invalidatePersonalFactorCache();
       currentQuiz = null;
@@ -24339,11 +24418,107 @@ function haltSyncForForeignTarget() {
     elements.syncSwitchWarning.textContent = message;
     elements.syncSwitchWarning.hidden = false;
   }
+  if (typeof showSyncHaltDialog === "function") showSyncHaltDialog();
+}
+
+// このタブはもう端末へ保存しないので、読み込み直す以外の操作をさせない。
+function showSyncHaltDialog() {
+  if (document.getElementById("syncHaltDialog")) return;
+  const backdrop = document.createElement("div");
+  backdrop.className = "tutorial-backdrop";
+  backdrop.innerHTML =
+    '<section id="syncHaltDialog" class="tutorial-dialog" tabindex="-1" role="alertdialog" aria-modal="true"' +
+    ' aria-labelledby="syncHaltTitle" aria-describedby="syncHaltText">' +
+    '<div><h2 id="syncHaltTitle">同期先が変わりました</h2>' +
+    '<p id="syncHaltText">別のタブで同期先が変わりました。続けるには読み込み直してください。</p></div>' +
+    '<div class="tutorial-actions"><button type="button" class="secondary">読み込み直す</button></div></section>';
+  // あとから開いた別のダイアログより前に出す。
+  backdrop.style.zIndex = "1001";
+  for (const element of document.body.children) element.inert = true;
+  document.body.append(backdrop);
+  const dialog = backdrop.querySelector("#syncHaltDialog");
+  const button = backdrop.querySelector("button");
+  dialog.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") event.preventDefault();
+    else trapDialogTab(dialog, event);
+  });
+  button.addEventListener("click", () => {
+    removeSyncIdFromUrl(); // 前のキーの ?w= を残すと、読み込み直した先で切り替えの確認が出る
+    window.location.reload();
+  });
+  syncModalState();
+  button.focus();
+}
+
+function readSyncSwitchMark() {
+  const raw = localStorage.getItem(SYNC_SWITCH_KEY);
+  if (raw === null) return null;
+  try {
+    const mark = JSON.parse(raw);
+    const from = mark.from ? cleanSyncId(mark.from) : "";
+    const to = cleanSyncId(mark.to);
+    if (to && (from || !mark.from)) return { from, to };
+  } catch {
+    // 壊れた印は下で扱う
+  }
+  return { from: "", to: "" };
+}
+
+function clearSyncSwitchMark(target) {
+  try {
+    if (target && readSyncSwitchMark()?.to === target) localStorage.removeItem(SYNC_SWITCH_KEY);
+  } catch {
+    // 残っても、次の起動で前のキーに戻るだけ
+  }
+}
+
+// 切り替えの途中で読み込み直されたら、前のキーに戻してから始める（新しいキーへは URL の確認を経て切り替える）。
+function recoverInterruptedSyncSwitch() {
+  try {
+    const mark = readSyncSwitchMark();
+    if (!mark) return;
+    // 新方式の資格情報が残っていれば、個人キーは使われない。
+    if (!getActiveV2Credential()) {
+      const stored = cleanSyncId(localStorage.getItem(SYNC_ID_KEY));
+      if (!stored && identityClaimBlocksDecision()) return; // 別のタブが切り替えの最中
+      // キーが印と違えば、その後の操作が決めたもの。壊れた印は、どのキーの単語か分からないので戻す側にする。
+      if (!mark.to || !stored || stored === mark.to) {
+        // 前のキーが無ければ、端末の単語は新しい専用のキーに置く。
+        const back = mark.from || (hasLocalContent(appState) ? generatePrivateKey() : "");
+        if (back) localStorage.setItem(SYNC_ID_KEY, back);
+      }
+    }
+    localStorage.removeItem(SYNC_SWITCH_KEY);
+  } catch {
+    // 戻せないときは、切り替え先のキーを使わずに始める。
+    try { localStorage.removeItem(SYNC_ID_KEY); } catch { /* 保存できない環境 */ }
+    removeSyncIdFromUrl();
+  }
+}
+
+// このタブで保存し損ねたキー。端末に古いキーが残っていても、別のタブの変更とは扱わない。
+let unsavedSyncId = "";
+
+// 個人キーは別のタブが変えてもこのタブのメモリに残るので、端末の保存値と比べる（空は比べない）。
+function personalKeyChangedElsewhere() {
+  const route = syncRequestRoute();
+  if (route.isV2 || !route.legacyId) return false;
+  if (typeof unsavedSyncId === "string" && unsavedSyncId === route.legacyId) return false;
+  try {
+    const stored = cleanSyncId(localStorage.getItem(SYNC_ID_KEY));
+    return Boolean(stored) && stored !== route.legacyId;
+  } catch {
+    return false;
+  }
 }
 
 // true なら、このタブは送受信も合流もしてはいけない。
 function syncTargetChangedElsewhere() {
   if (syncTargetHalted) return true;
+  if (typeof personalKeyChangedElsewhere === "function" && personalKeyChangedElsewhere()) {
+    haltSyncForForeignTarget();
+    return true;
+  }
   const current = String(syncRequestRoute().expectedSyncId || "");
   if (!current) return false;
   if (!connectedSyncTarget) {
@@ -24370,6 +24545,10 @@ function activeRoomIdFromStored(value) {
 window.addEventListener("storage", (event) => {
   if (event.key !== null && event.key !== SYNC_V2_CREDENTIAL_KEY && event.key !== SYNC_ID_KEY) return;
   if (syncTargetHalted) return;
+  if (typeof personalKeyChangedElsewhere === "function" && personalKeyChangedElsewhere()) {
+    haltSyncForForeignTarget();
+    return;
+  }
   // まだ一度も送受信していないタブでも、切り替え前の active な部屋が分かれば比べる。
   const baseline = connectedSyncTarget || (event.key === SYNC_V2_CREDENTIAL_KEY ? activeRoomIdFromStored(event.oldValue) : "");
   if (!baseline) return;
@@ -24452,6 +24631,7 @@ function stateSignature(state) {
     quizCounter: state.quizCounter,
     activeDeckId: state.activeDeckId,
     deletions: Object.entries(state.deletions || {}).sort((a, b) => a[0].localeCompare(b[0])),
+    deckDeletions: Object.entries(state.deckDeletions || {}).sort((a, b) => a[0].localeCompare(b[0])),
     trash: state.trash || [],
     trashPurges: Object.entries(state.trashPurges || {}).sort((a, b) => a[0].localeCompare(b[0])),
     streak: normalizeStreak(state.streak),
@@ -24499,6 +24679,7 @@ function mergeAppStates(localState, remoteState, suppliedOptions) {
   const wordById = new Map();
   const wordByTermDeck = new Map();
   const mergedWords = [];
+  const deletedWords = [];
   const remapDeckId = (id) => deckIdMap.get(id) || decks[0].id;
   const wordKey = (word) => `${word.deckId}:${normalizeTerm(word.term)}`;
 
@@ -24540,7 +24721,7 @@ function mergeAppStates(localState, remoteState, suppliedOptions) {
     // local/remoteは上で正規化済み。ここではマージ中にdeckIdだけ読み替えた浅いコピーで十分。
     const next = { ...word, deckId: remapDeckId(word.deckId) };
     // 追加・最終学習の両方より後に削除された単語だけを除外する。
-    // 削除後に別端末で回答していれば、成績・履歴・SRS状態を含む単語を残す。
+    // 削除後に別端末で回答したり訳を直したりしていれば、成績・履歴・SRS状態を含む単語を残す。
     const term = normalizeTerm(next.term);
     let deletedAt = mergedDeletions[deletionKeyForWord(next)];
     // 旧形式の墓標は、その単語が単一デッキにしか無い場合のみ適用する（別デッキの同名語を守る）
@@ -24550,8 +24731,12 @@ function mergeAppStates(localState, remoteState, suppliedOptions) {
     if (
       deletedAt &&
       deletedAt >= wordAddedMs(next) &&
-      deletedAt >= wordProgressMs(next)
-    ) return;
+      deletedAt >= wordProgressMs(next) &&
+      deletedAt >= (next.meaningUpdatedAt || 0)
+    ) {
+      deletedWords.push(next);
+      return;
+    }
     const existing = matchingWordById(next) || wordByTermDeck.get(wordKey(next));
     if (existing) {
       const oldKey = wordKey(existing);
@@ -24589,25 +24774,51 @@ function mergeAppStates(localState, remoteState, suppliedOptions) {
     remapTrashPurgeDeckId,
     Date.now(),
   );
-  // 消えた単語帳の項目は移し替え後に完全削除の記録と照合できなくなるため。
-  const trashSources = [local.trash, remote.trash].map((trash) => (Array.isArray(trash) ? trash : []).filter((entry) => {
-    const word = entry?.word || entry;
-    const deckId = remapTrashPurgeDeckId(word?.deckId);
-    const key = trashKeyForWord({ deckId, term: String(word?.term || "") });
-    return !(trashPurges[key] >= entry?.deletedAt);
-  }));
-  const mergedWordKeys = new Set(mergedWords.map(wordKey));
-  const mergedTrash = mergeTrashEntries(trashSources, remapDeckId).filter((entry) => {
+  const mergedWordByKey = new Map(mergedWords.map((word) => [wordKey(word), word]));
+  const droppedWords = [...deletedWords];
+  // 無くなった単語帳の語は所属を変えない（先頭の単語帳に同じ語があると、ゴミ箱から消えてしまう）。
+  const mergedTrash = mergeTrashEntries([local.trash, remote.trash], remapTrashPurgeDeckId, (entry) => {
     const key = trashKeyForWord(entry.word);
-    return !mergedWordKeys.has(key) && !(trashPurges[key] >= entry.deletedAt);
+    if (trashPurges[key] >= entry.deletedAt) {
+      droppedWords.push(entry.word);
+      return false;
+    }
+    absorbSameCard(mergedWordByKey.get(key), entry.word);
+    return !mergedWordByKey.has(key);
   });
+  // 別の単語帳へ戻した語にも解答を残せるよう、単語帳を問わず同じカードを探す（完全削除した語は、同じカードが残っていない）。
+  const sameCardInTrash = (word) => mergedTrash.find((entry) =>
+    entry.word.id === word.id && normalizeTerm(entry.word.term) === normalizeTerm(word.term))?.word;
+  for (const word of droppedWords) absorbSameCard(matchingWordById(word) || sameCardInTrash(word), word);
 
-  const localDeckIds = new Set(decks.map((deck) => deck.id));
+  // 単語帳の削除記録。語が無く、統合元のすべてが改名・作成より後に削除されている単語帳だけを外す。
+  const deckDeletions = Object.create(null);
+  for (const src of [local.deckDeletions, remote.deckDeletions]) {
+    for (const [id, ts] of Object.entries(src || {})) {
+      if (!deckDeletions[id] || ts > deckDeletions[id]) deckDeletions[id] = ts;
+    }
+  }
+  const sourceDecks = [...local.decks, ...remote.decks];
+  const keptIds = new Set(mergedWords.map((word) => word.deckId));
+  for (const deck of sourceDecks) {
+    if (!(deckDeletions[deck.id] > (deck.updatedAt || 0))) keptIds.add(remapDeckId(deck.id));
+  }
+  let liveDecks = decks.filter((deck) => keptIds.has(deck.id));
+  // 全部消える場合は1冊残す（どちらの端末でも同じものになるように選ぶ）
+  if (liveDecks.length === 0) {
+    liveDecks = [[...decks].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || a.id.localeCompare(b.id))[0]];
+  }
+  const liveDeckIds = new Set(liveDecks.map((deck) => deck.id));
+  // 残した単語帳の記録は消す（後で空になったときに勝手に消えないように）
+  for (const deck of sourceDecks) {
+    if (liveDeckIds.has(remapDeckId(deck.id))) delete deckDeletions[deck.id];
+  }
+
   const remoteActive = remote.activeDeckId === "all" ? "all" : remapDeckId(remote.activeDeckId);
   const activeDeckId =
-    local.activeDeckId === "all" || localDeckIds.has(local.activeDeckId)
+    local.activeDeckId === "all" || liveDeckIds.has(local.activeDeckId)
       ? local.activeDeckId
-      : remoteActive || "all";
+      : liveDeckIds.has(remoteActive) ? remoteActive : "all";
 
   return {
     learningSchemaVersion: Math.max(
@@ -24616,11 +24827,12 @@ function mergeAppStates(localState, remoteState, suppliedOptions) {
       Number(remote.learningSchemaVersion || 0),
     ),
     words: mergedWords,
-    decks,
+    decks: liveDecks,
     quizCounter: Math.max(local.quizCounter, remote.quizCounter),
     activeDeckId,
     savedAt: Math.max(local.savedAt, remote.savedAt),
     deletions: mergedDeletions,
+    deckDeletions,
     trash: mergedTrash,
     trashPurges,
     streak: mergeStreaks(local.streak, remote.streak),
@@ -24647,18 +24859,33 @@ function mergeTrashPurges(sources, remapDeckId, now) {
   return merged;
 }
 
-function mergeTrashEntries(sources, remapDeckId) {
+function mergeTrashEntries(sources, remapDeckId, keep = () => true) {
   const byKey = new Map();
   const now = Date.now();
   for (const source of sources) {
     for (const entry of sanitizeTrash(source, now)) {
       entry.word.deckId = remapDeckId(entry.word.deckId);
+      if (!keep(entry)) continue;
       const key = trashKeyForWord(entry.word);
       const existing = byKey.get(key);
-      if (!existing || entry.deletedAt > existing.deletedAt) byKey.set(key, entry);
+      // 同時刻なら後の側（同期では相手）を残す。どの端末も手元を残すと、違う写しを送り合い続ける。
+      const [kept, removed] = existing?.deletedAt > entry.deletedAt ? [existing, entry] : [entry, existing];
+      if (removed) absorbSameCard(kept.word, removed.word);
+      byKey.set(key, kept);
     }
   }
   return [...byKey.values()].sort((a, b) => b.deletedAt - a.deletedAt);
+}
+
+// 合流で外す写しにだけある解答・成績を、残る同じカードへ移す（登録し直した語は ID が違うので混ぜない）。
+// 追加時刻と所属は残る側のまま。写しの古い追加時刻へ戻すと、次の合流で削除記録に負けて消える。
+function absorbSameCard(kept, removed) {
+  if (kept?.id !== removed.id) return;
+  // 解答も編集も同じ写しは何もしない。合流は先の時刻を切り捨てるので、時計の進んだ端末と送り合いが続く。
+  const content = (word) => JSON.stringify([word.history, word.historyDaily, word.stats, word.meaningUpdatedAt, word.favoriteUpdatedAt]);
+  if (content(kept) === content(removed)) return;
+  const { addedAt, deckId } = kept;
+  Object.assign(kept, mergeWord(kept, removed, "local"), { addedAt, deckId });
 }
 
 // 単語帳の移動をマージする。以前はローカルのdeckIdを無条件で優先していたため、
@@ -24714,10 +24941,17 @@ function mergeWord(localWord, remoteWord, source) {
     correct: Math.max(localWord.stats.correct, remoteWord.stats.correct, historyCorrect),
     wrong: Math.max(localWord.stats.wrong, remoteWord.stats.wrong, historyWrong),
   };
+  // 直した訳は新しい方を採る。同時刻はどちらの端末でも同じ訳になるよう文字列の順で決める。
+  const localMeaningAt = localWord.meaningUpdatedAt || 0;
+  const remoteMeaningAt = remoteWord.meaningUpdatedAt || 0;
+  const meaningAt = Math.max(localMeaningAt, remoteMeaningAt);
+  const useRemoteMeaning = remoteMeaningAt > localMeaningAt ||
+    (meaningAt > 0 && remoteMeaningAt === localMeaningAt && remoteWord.meaning > localWord.meaning);
   return {
     ...localWord,
     term: localWord.term || remoteWord.term,
-    meaning: localWord.meaning || remoteWord.meaning,
+    meaning: useRemoteMeaning ? remoteWord.meaning : localWord.meaning || remoteWord.meaning,
+    ...(meaningAt ? { meaningUpdatedAt: meaningAt } : {}),
     addedAt:
       String(localWord.addedAt || "").localeCompare(String(remoteWord.addedAt || "")) <= 0
         ? localWord.addedAt
@@ -24878,6 +25112,13 @@ function applyMergedRemoteState(remoteState, suppliedOptions) {
   const merged = options.merged || mergeAppStates(appState, remoteState);
   const mergedSignature = options.mergedSignature || stateSignature(merged);
   const changed = mergedSignature !== before;
+  // 参加の最初の取得に失敗したあとでも、参加先の内容を端末に保存できたら切り替えの印を消す（消すのは persistAppState）。
+  // sync:false は別の部屋（引き継ぎコード）の内容なので除く。
+  const target = options.sync === false ? "" : syncRequestRoute().expectedSyncId;
+  const finishesSwitch = Boolean(target) && readSyncSwitchMark()?.to === target;
+  if (finishesSwitch) loadedSwitchTarget = target;
+  // 変化が無くても、前の保存に失敗してメモリだけにある内容かもしれないので、保存を確かめる。
+  if (finishesSwitch && !changed) persistAppState({ sync: false });
   if (changed) {
     syncState.applyingRemote = true;
     try {
@@ -25488,6 +25729,8 @@ async function forcePullReplace() {
     syncState.connected = true;
     // applyingRemote 中の persist は再プッシュしない（サーバー内容をそのまま採用するため）
     syncState.applyingRemote = true;
+    // 切り替え先を読み込めなかった後は、画面の語がまだ前の部屋のもの。
+    if (confusionIdentityPending) clearSavedList();
     appState = normalizeState(remote.state || defaultState());
     // いまの識別のサーバー内容で丸ごと置き換えたので、画面のデータの持ち主は識別と一致した。
     // 個人キーの切り替えに失敗したあとここで復旧した場合も、取り違えの記録を再開する。
@@ -25617,8 +25860,12 @@ async function restoreFromRevision(rev) {
     // 戻した語が、ほかの端末に残る削除記録で次の同期のときに消えないようにする。
     const restored = consolidateSameNameDecks(normalizeState(remote.state));
     reviveRestoredWords(restored, appState.deletions, buildDeckIdRemap(appState.decks || [], restored.decks));
+    reviveRestoredDecks(restored, appState.deckDeletions);
+    reviveRestoredMeanings(restored, appState);
     syncState.applyingRemote = true;
     try {
+      // 切り替え先を読み込めなかった後は、画面の語がまだ前の部屋のもの。
+      if (confusionIdentityPending) clearSavedList();
       appState = restored;
       invalidatePersonalFactorCache();
       currentQuiz = null;
@@ -25647,6 +25894,8 @@ async function restoreFromRevision(rev) {
     if (replaced) scheduleSyncPush();
     const message = replaced
       ? "この端末は戻しました。サーバーへは、つながったときに送ります。"
+      : error.data?.code === "no_such_revision"
+      ? "この版はもう残っていません。履歴を読み込み直してください。"
       : error.message || "過去の版への復元に失敗しました。";
     setRestoreHistoryStatus(message);
     setSyncStatus(message, "error");
@@ -25724,6 +25973,8 @@ async function retireNativeV2Credential(expectedRoomId) {
     const deleted = await idb.delete(SYNC_V2_CREDENTIAL_KEY);
     if (deleted === false) return false;
     if ((await idb.get(SYNC_V2_CREDENTIAL_KEY)) != null) return false;
+    // 待つ間に別のタブが切り替えた先の資格情報は消さない。
+    if (getActiveV2Credential()?.roomId !== expectedRoomId) return false;
     localStorage.removeItem(SYNC_V2_CREDENTIAL_KEY);
     return getActiveV2Credential() === null;
   } catch {
@@ -25760,6 +26011,7 @@ async function restoreNativeV2AfterFailedLegacySwitch(
   credential,
   previousRev,
   previousSnapshot,
+  replaced = false,
 ) {
   try {
     // 切替中に保留・予約された送信を、元の V2 の部屋へ持ち越さない（rev と appState を戻す前に走りうるため）。
@@ -25772,6 +26024,7 @@ async function restoreNativeV2AfterFailedLegacySwitch(
     syncState.connected = true;
     syncState.applyingRemote = true;
     try {
+      if (replaced) clearSavedList();
       appState = normalizeState(previousSnapshot);
       persistAppState();
     } finally {
@@ -25851,10 +26104,25 @@ async function switchNativeV2ToForeignLegacy(foreignId, expectedRoomId) {
     setSyncStatus("切り替え前のデータを保護できないため、切り替えを中止しました。", "error");
     return false;
   }
+  // 退役から切り替え先の保存までに読み込み直されても、前の単語をリンク先へ混ぜない。
+  if (!saveSetting(SYNC_SWITCH_KEY, JSON.stringify({ from: "", to: foreignId }))) {
+    releaseIdentityClaim(claimToken);
+    setSyncBusy(false);
+    setSyncStatus("この端末に同期先を保存できないため、切り替えませんでした。空き容量を確認して、もう一度お試しください。", "error");
+    return false;
+  }
   stopSyncPolling();
   bumpSyncRequestGen();
 
   const retired = await retireNativeV2Credential(expectedRoomId);
+  if (!retired && getActiveV2Credential()?.roomId !== expectedRoomId) {
+    // 別のタブが切り替えていた。上で消した控えを、その切り替え先で作り直す。
+    backupActiveV2Credential(readV2Credential());
+    releaseIdentityClaim(claimToken);
+    setSyncBusy(false);
+    haltSyncForForeignTarget();
+    return false;
+  }
   if (!retired) {
     // IDBだけ削除できたケースも、activeなlocal資格情報を救済先へ戻してから中止する。
     try {
@@ -25892,12 +26160,20 @@ async function switchNativeV2ToForeignLegacy(foreignId, expectedRoomId) {
 
     syncState.applyingRemote = true;
     try {
+      clearSavedList();
       appState = normalizeState(remote.state || defaultState());
       invalidatePersonalFactorCache();
       currentQuiz = null;
       selectedIds.clear();
+      loadedSwitchTarget = foreignId;
       const persisted = await persistAppStateChecked({ sync: false });
+      // 待つ間に別のタブが同期先を変えたら、元の資格情報を書き戻さない。
+      if (syncTargetChangedElsewhere() || syncRequestRoute().expectedSyncId !== foreignId) {
+        haltSyncForForeignTarget();
+        return false;
+      }
       if (!persisted) throw new Error("切り替え先のデータを端末へ保存できませんでした。");
+      clearSyncSwitchMark(foreignId);
     } finally {
       syncState.applyingRemote = false;
     }
@@ -25917,10 +26193,13 @@ async function switchNativeV2ToForeignLegacy(foreignId, expectedRoomId) {
     }
     return true;
   } catch {
+    const replaced = Boolean(loadedSwitchTarget); // 画面の語が、もうリンク先のものになっている
+    loadedSwitchTarget = "";
     const restored = await restoreNativeV2AfterFailedLegacySwitch(
       credential,
       previousRev,
       previousSnapshot,
+      replaced,
     );
     setSyncStatus(
       restored
@@ -26030,6 +26309,7 @@ async function issueNewSyncId() {
     localStorage.setItem(SYNC_ID_KEY, newId);
   } catch {
     // 保存できなくてもこのタブでは動く。URLにも入るので開き直しで復元できる
+    unsavedSyncId = newId;
   }
   if (elements.syncIdInput) elements.syncIdInput.value = newId;
   rememberSyncIdInUrl(newId);
@@ -26042,7 +26322,10 @@ async function issueNewSyncId() {
   try {
     // pushWordsnapState は例外を投げず、内部で状態表示まで行う。
     // 成否は connected で判断する（成功時にだけ true が立つ）。
+    const requestGen = syncState.requestGen;
     await pushWordsnapState({ force: true, manual: true });
+    // 待つ間に同期先が変わったら、後から変えた方を残す（元のキーを書き戻さない）。
+    if (requestGen !== syncState.requestGen || syncTargetChangedElsewhere()) return;
     if (syncState.connected) {
       confusionIdentityPending = false; // 端末のデータを新しいキーの持ち物として保存できた
       startSyncPolling();
@@ -26061,6 +26344,7 @@ async function issueNewSyncId() {
         localStorage.setItem(SYNC_ID_KEY, oldId);
       } catch {
         // 保存領域が使えなくても、入力欄とURLを戻してこのタブの接続先は復旧する
+        unsavedSyncId = oldId;
       }
       if (elements.syncIdInput) elements.syncIdInput.value = oldId;
       rememberSyncIdInUrl(oldId);
@@ -26108,7 +26392,20 @@ async function adoptForeignSyncId(newId) {
   };
   const { oldId, oldRev, wasIdentityPending } = origin;
   // 何かを変える前に保存する。失敗したら、今の同期先のまま残す。
-  if (!storeSyncId(newId)) {
+  loadedSwitchTarget = "";
+  const previousMark = localStorage.getItem(SYNC_SWITCH_KEY);
+  // 前の切り替えが読み込めないまま次へ進むときは、単語の持ち主（最初の戻り先）を引き継ぐ。
+  const pendingMark = readSyncSwitchMark();
+  const carried = pendingMark?.to && pendingMark.to === oldId ? pendingMark : null;
+  const restoreMark = (raw) => {
+    if (raw === null) localStorage.removeItem(SYNC_SWITCH_KEY);
+    else localStorage.setItem(SYNC_SWITCH_KEY, raw);
+  };
+  const mark = JSON.stringify({ from: carried ? carried.from : origin.isV2 ? "" : oldId, to: newId });
+  // 前の同期先も単語も無い端末には、混ざるものが無い。印を残すと、参加後に足した単語を前の単語と取り違える。
+  const marked = (!oldId && !hasLocalContent(appState)) || saveSetting(SYNC_SWITCH_KEY, mark);
+  if (!marked || !storeSyncId(newId)) {
+    try { if (marked) restoreMark(previousMark); } catch { /* 残った印は次の起動で片付く */ }
     const message = "この端末に同期先を保存できないため、切り替えませんでした。空き容量を確認して、もう一度お試しください。";
     setSyncStatus(message, "error");
     if (elements.syncSwitchWarning) {
@@ -26144,6 +26441,13 @@ async function adoptForeignSyncId(newId) {
   try {
     remote = await syncRequest("GET");
     syncState.adoptInFlight = null;
+    // 待つ間に別のタブが同期先を変えていたら、端末へは書かない。
+    if (syncTargetChangedElsewhere()) return "pending";
+    // 別のタブの起動処理がキーを戻していたら、前のキーの下に切り替え先の単語を置かない。
+    if (localStorage.getItem(SYNC_ID_KEY) !== newId) {
+      haltSyncForForeignTarget();
+      return "pending";
+    }
     syncState.rev = Number(remote.stateRev) || 0;
     syncState.connected = true;
     // 読み込みを待つ間の解答も残るよう、置き換えの直前に控える。
@@ -26159,12 +26463,14 @@ async function adoptForeignSyncId(newId) {
     }
     // applyingRemote 中の persist は再pushしない（切り替え先の内容をそのまま採用するため）
     syncState.applyingRemote = true;
+    clearSavedList();
     appState = normalizeState(remote.state || defaultState());
     // 画面のデータが新しい利用者のものになったので、取り違えの記録を再開する
     confusionIdentityPending = false;
     invalidatePersonalFactorCache();
     currentQuiz = null;
     selectedIds.clear();
+    loadedSwitchTarget = newId;
     persistAppState();
     syncState.applyingRemote = false;
     renderAll();
@@ -26195,6 +26501,7 @@ async function adoptForeignSyncId(newId) {
         return;
       }
       localStorage.setItem(SYNC_ID_KEY, oldId);
+      restoreMark(carried ? previousMark : null);
     } catch {
       // 容量不足でも、開き直しに使われる切り替え先のキーは残さない。
       try {
@@ -26645,6 +26952,7 @@ function initWordsnapSync() {
   const keyFromUrl = String(params.get("key") || "").trim();
   if (keyFromUrl) saveSetting(SYNC_ACCESS_KEY, keyFromUrl); // 起動の途中で例外にしない
   syncState.accessKey = keyFromUrl || String(localStorage.getItem(SYNC_ACCESS_KEY) || "").trim();
+  if (typeof recoverInterruptedSyncSwitch === "function") recoverInterruptedSyncSwitch();
 
   const idFromUrl = cleanSyncId(params.get("w") || params.get("wordsnap") || params.get("syncId"));
   // 【他人の共有リンク対策】URLのキーが、この端末が最後に使っていた保存済みキーと
@@ -27011,6 +27319,9 @@ function undoSignature(state) {
       String(deck?.id || ""), String(deck?.name || ""), nonNegativeNumber(deck?.updatedAt),
     ]),
     deletions: Object.entries(sanitizeDeletions(state?.deletions, now)).sort((a, b) => a[0].localeCompare(b[0])),
+    deckDeletions: Object.keys(state?.deckDeletions || {}).length
+      ? Object.entries(sanitizeDeletions(state.deckDeletions, now)).sort((a, b) => a[0].localeCompare(b[0]))
+      : undefined,
     trash: sanitizeTrash(state?.trash, now).map((entry) => String(entry.id)),
     quizCounter: nonNegativeInteger(state?.quizCounter),
     streak: normalizeStreak(state?.streak),
@@ -27204,6 +27515,8 @@ async function performUndoOnce() {
   const restored = consolidateSameNameDecks(normalizeState(undoSnapshot));
   const remapDeck = buildDeckIdRemap((appState && appState.decks) || [], restored.decks);
   reviveRestoredWords(restored, (!switching && appState?.deletions) || {}, remapDeck);
+  reviveRestoredDecks(restored, (!switching && appState?.deckDeletions) || {});
+  if (!switching) reviveRestoredMeanings(restored, appState);
   // 控えのあとに完全削除した、または同期で受け取った完全削除の記録を、取り消しで失わない。
   restored.trashPurges = mergeTrashPurges([restored.trashPurges, switching ? {} : appState?.trashPurges], remapDeck, Date.now());
   restored.trash = restored.trash.filter((entry) => !(restored.trashPurges[trashKeyForWord(entry.word)] >= entry.deletedAt));
@@ -27229,6 +27542,7 @@ async function performUndoOnce() {
     syncState.rev = 0;
     syncState.storageFull = null;
   }
+  if (switching) clearSavedList();
   appState = restored;
   // 丸ごと入れ替える操作なので、履歴から作る派生キャッシュ（適応SRSの係数・今日の問数）も捨てる
   invalidatePersonalFactorCache();
@@ -27253,6 +27567,7 @@ async function performUndoOnce() {
       setStatus("端末に保存できませんでした（保存領域が使えないか、いっぱいです）。同期の反映と重なったため、取り消しは取り下げました。");
       return;
     }
+    if (switching) clearSavedList();
     appState = before;
     invalidatePersonalFactorCache();
     if (switching) resumeAfterUndoSyncSwitch();
@@ -27423,6 +27738,9 @@ function deleteDeck(button) {
   }
 
   appState.decks = appState.decks.filter((item) => item.id !== deck.id);
+  // 他の端末の同期で空の単語帳が戻らないように記録する。時計がずれていても改名より後にする。
+  if (!appState.deckDeletions) appState.deckDeletions = Object.create(null);
+  appState.deckDeletions[deck.id] = Math.max(Date.now(), (deck.updatedAt || 0) + 1);
   const targetId = appState.decks[0].id;
   // 削除にともなう移動も利用者の操作なので、同期で「後から動かした方」として扱えるよう
   // 移動時刻を打つ（打たないと別端末の古い所属に上書きされる）。
@@ -27509,6 +27827,60 @@ function reviveRestoredWords(restored, deletions, remapDeck) {
       delete restored.deletions[key];
     }
     if (latest && latest >= wordAddedMs(word)) word.addedAt = revivedAddedAtIso(latest); // 墓標より新しい追加時刻にする
+  }
+}
+
+// 控え・過去の版・読み込みで戻した単語帳の削除記録を消し、他の単語帳の記録は引き継ぐ。
+// 他の端末に残る記録に負けないよう、記録があった単語帳は改名時刻を記録より後にする。
+function reviveRestoredDecks(restored, current) {
+  const records = Object.assign(Object.create(null), restored.deckDeletions);
+  for (const [id, ts] of Object.entries(current || {})) records[id] = Math.max(records[id] || 0, ts);
+  for (const deck of restored.decks) {
+    const ts = records[deck.id];
+    if (!ts) continue;
+    delete records[deck.id];
+    if (ts >= (deck.updatedAt || 0)) deck.updatedAt = Date.parse(revivedAddedAtIso(ts));
+  }
+  restored.deckDeletions = records;
+}
+
+// 戻した訳が、今の訳を受け取った他の端末との次の合流で負けないよう、今の訳より新しい時刻にする。
+// 同じ語の見つけ方は合流（mergeAppStates）と同じ: 語ID＋語、なければ単語帳＋語。
+function reviveRestoredMeanings(restored, current) {
+  const remapDeck = buildDeckIdRemap(current?.decks, restored.decks);
+  const cardKey = (word) => `${word.id} ${normalizeTerm(word.term)}`;
+  const byCard = new Map(restored.words.map((word) => [cardKey(word), word]));
+  const byDeck = new Map(restored.words.map((word) => [deletionKeyForWord(word), word]));
+  const seen = new Set(); // 同じ語が今もあれば、削除済みの古い訳とは比べない
+  // 直した後に削除した語の訳も、削除がまだ届いていない端末に残っている。
+  for (const word of [...(current?.words || []), ...(current?.trash || []).map((entry) => entry.word)]) {
+    const target = byCard.get(cardKey(word)) ||
+      byDeck.get(deletionKeyForWord({ ...word, deckId: remapDeck(word.deckId) }));
+    if (!target || seen.has(target)) continue;
+    seen.add(target);
+    const currentAt = word.meaningUpdatedAt || 0;
+    const restoredAt = target.meaningUpdatedAt || 0;
+    if (!(currentAt || restoredAt)) continue;
+    target.meaningUpdatedAt = target.meaning === word.meaning
+      ? Math.max(currentAt, restoredAt)
+      : Math.max(Date.now(), currentAt + 1, restoredAt);
+  }
+  // 完全削除した語は比べる相手が残っていない。同じ語の削除・完全削除の記録があるものだけ新しい時刻にする。
+  // 別の単語帳へ移してから消した語もあるので、単語帳は問わない（戻すのは利用者の操作なので、広めに付けてよい）。
+  // 削除の時刻は消した語の訳の時刻以上（deletionTimeFor）なので、それより後にすれば消した訳に負けない。
+  const recordedAt = new Map();
+  const note = (term, at) => recordedAt.set(term, Math.max(recordedAt.get(term) || 0, at));
+  for (const [key, at] of Object.entries(current?.deletions || {})) {
+    note(key, at); // 旧形式は語だけ
+    note(key.slice(key.indexOf(" ") + 1), at);
+  }
+  for (const [key, at] of Object.entries(sanitizeTrashPurges(current?.trashPurges, Date.now()))) {
+    note(key.slice(key.indexOf(":") + 1), at);
+  }
+  for (const word of restored.words) {
+    const at = recordedAt.get(normalizeTerm(word.term));
+    if (seen.has(word) || !at) continue;
+    word.meaningUpdatedAt = Math.max(Date.now(), at + 1, word.meaningUpdatedAt || 0);
   }
 }
 
@@ -30649,6 +31021,10 @@ function sortWordsForList(words) {
 }
 
 function renderSavedWords() {
+  if (composingMeaningInput && document.activeElement === composingMeaningInput) {
+    dirtyPanels.add("library"); // endMeaningComposition か、次に一覧を開いたときに描く
+    return;
+  }
   invalidateLibraryMetadataWork();
   const needle = wordSearchQuery.trim().toLowerCase();
   const words = visibleSavedWords();
@@ -30723,6 +31099,7 @@ function renderSavedWords() {
   // 作り直す前に、一覧の中にあった焦点を控える（★・削除・移動・詳しくをキーボードで押すと行ごと
   // 作り直されて焦点が body に落ち、キーボードやスクリーンリーダーの利用者は位置を見失っていた）。
   const focusMemo = rememberSavedListFocus();
+  const meaningDrafts = rememberMeaningDrafts();
   elements.savedList.className = "word-list";
   elements.savedList.innerHTML = "";
   // 案2: 先頭から一定件数だけDOM化する。番号（saved-index）や範囲選択の番号は
@@ -30733,7 +31110,49 @@ function renderSavedWords() {
 
   renderSelection();
   restoreSavedListFocus(focusMemo);
+  restoreMeaningDrafts(meaningDrafts);
   scheduleLibraryMetadataBackfill();
+}
+
+// 別の部屋の内容に入れ替える直前に呼ぶ。別の部屋にも同じ語IDがありうるので、前の部屋の入力欄が
+// 残っていると（変換中は描き直しを待つ）、その訳が新しい部屋の語へ保存されてしまう。
+// 同じ内容のまま同期先だけが変わるとき（新しいキーの発行など）は呼ばず、入力途中の訳を残す。
+function clearSavedList() {
+  composingMeaningInput = null;
+  const focusMemo = rememberSavedListFocus();
+  elements.savedList.innerHTML = "";
+  restoreSavedListFocus(focusMemo);
+}
+
+// 同期の合流などで一覧を作り直しても、訳の欄の入力途中の文字と焦点を消さない。
+function rememberMeaningDrafts() {
+  const inputs = elements.savedList?.querySelectorAll(".meaning-edit input") || [];
+  return [...inputs].flatMap((input) => {
+    const focused = document.activeElement === input;
+    const dirty = input.value !== input.defaultValue;
+    if (!focused && !dirty) return [];
+    return [{
+      id: input.closest("form").dataset.meaningForm,
+      value: dirty ? input.value : null, // 触っていない欄は、届いた新しい訳を出す
+      open: !input.closest(".saved-detail").hidden,
+      focused,
+      start: input.selectionStart,
+      end: input.selectionEnd,
+    }];
+  });
+}
+
+function restoreMeaningDrafts(drafts) {
+  for (const draft of drafts) {
+    const form = elements.savedList.querySelector(`[data-meaning-form="${draft.id}"]`);
+    if (!form) continue;
+    if (draft.open) form.closest(".saved-item").querySelector("[data-toggle-detail]").click();
+    const input = form.querySelector("input");
+    if (draft.value !== null) input.value = draft.value;
+    if (!draft.focused) continue;
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(draft.start, draft.end);
+  }
 }
 
 // 行の中でキーボード焦点を持ち得る操作（属性名）。値はその語の id。
@@ -30821,6 +31240,13 @@ function appendSavedWordRows(words, startIndex) {
         </div>
       </div>
       <div class="saved-detail" hidden>
+        <form class="meaning-edit" data-meaning-form="${word.id}">
+          <label for="meaningEdit-${word.id}">訳</label>
+          <input id="meaningEdit-${word.id}" type="text" value="${escapeHtml(word.meaning)}" maxlength="200" autocomplete="off" aria-describedby="meaningNote-${word.id}" />
+          <button class="mini-button info" type="submit">保存</button>
+          <p class="enrich-hint" id="meaningNote-${word.id}">つづりを直すときは、削除して取り込み直してください。</p>
+          <p class="meaning-error" role="alert"></p>
+        </form>
         <p class="enrich-hint">表示したい項目を選んでください（複数可）。</p>
         <div class="enrich-chips">${enrichChipsMarkup(word)}</div>
         <div class="enrich-results"></div>
@@ -30950,8 +31376,10 @@ function restoreTrashWord(trashId) {
   const item = trash[removedIndex];
   if (!item) return;
   const word = normalizeWord(item.word);
-  const deckIds = new Set(appState.decks.map((deck) => deck.id));
-  word.deckId = deckIds.has(word.deckId) ? word.deckId : appState.decks[0]?.id;
+  const deckGone = !appState.decks.some((deck) => deck.id === word.deckId);
+  if (deckGone) {
+    word.deckId = (appState.decks.find((deck) => !deckHasTerm(deck.id, word.term)) || appState.decks[0])?.id;
+  }
   if (!word.deckId) return;
 
   const duplicate = appState.words.some(
@@ -30962,11 +31390,13 @@ function restoreTrashWord(trashId) {
     return;
   }
 
-  const now = new Date().toISOString();
   word.id = appState.words.some((entry) => entry.id === word.id) ? createId() : word.id;
-  word.addedAt = now;
+  // 元の単語帳が無くなっていても、他の端末では同じ名前の単語帳として元の削除記録と比べられる。
+  word.addedAt = revivedAddedAtIso(appState.deletions?.[deletionKeyForWord(item.word)]);
   // 手元の墓標（新形式＋旧形式）を消す。墓標が未来時刻なら、追加時刻をその直後にする。
   reviveAgainstDeletion(word);
+  // 所属が変わると、他の端末に残る写しを合流で重複と見分けられないので、消した記録を残す。
+  if (deckGone) recordTrashPurges([item]);
   appState.words.push(word);
   appState.trash = (appState.trash || []).filter((entry) => entry.id !== trashId);
   // 「すべて」表示中は復元語もそのまま一覧に出るので、閲覧中のデッキを勝手に切り替えない。
@@ -39726,6 +40156,11 @@ elements.saveParsedButton.addEventListener("click", async () => {
         lastSrsResult: "",
       },
     }));
+  // 削除記録は先の時刻のことがある（deletionTimeFor）。足し直した語が次の同期で負けて消えないようにする。
+  for (const word of cleaned) {
+    const deletedAt = Number(appState.deletions?.[deletionKeyForWord(word)] || 0);
+    if (deletedAt >= wordAddedMs(word)) word.addedAt = revivedAddedAtIso(deletedAt);
+  }
 
   saveParsedBusy = true;
   elements.saveParsedButton.disabled = true;
@@ -39878,6 +40313,71 @@ elements.savedList.addEventListener("click", async (event) => {
   if (chip) {
     await handleEnrichChip(chip);
   }
+});
+
+// 訳の書き換え。学習の記録は変えない。
+function saveWordMeaning(form) {
+  const id = form.dataset.meaningForm;
+  const word = appState.words.find((item) => item.id === id);
+  if (!word) return;
+  const input = form.querySelector("input");
+  const meaning = input.value.replace(/\s+/g, " ").trim();
+  if (meaning === word.meaning) {
+    setStatus("訳は変わっていません。");
+    return;
+  }
+  if (!meaning.replace(/／/g, "").trim() || meaning.length > 200) {
+    form.querySelector(".meaning-error").textContent = "訳は1〜200文字で入力してください。";
+    return;
+  }
+  word.meaning = meaning;
+  word.meaningUpdatedAt = Math.max(Date.now(), (word.meaningUpdatedAt || 0) + 1);
+  currentQuiz = null; // 出題中の選択肢に古い訳が残らないように
+  input.value = input.defaultValue = meaning; // 保存した内容は入力途中として持ち越さない
+  composingMeaningInput = null; // 変換が終わらないまま保存しても、下の描画を後回しにしない
+  saveState();
+  setStatus(`「${word.term}」の訳を直しました。`);
+  // 一覧は作り直されるので、詳細を開き直して焦点を戻す
+  const button = elements.savedList.querySelector(`[data-toggle-detail="${id}"]`);
+  if (button?.getAttribute("aria-expanded") !== "true") button?.click();
+  button?.focus({ preventScroll: true });
+}
+
+// 訳の変換が終わったら、後回しにした一覧を描く。compositionend が届かない環境のため、欄や画面を離れたときも終わりとみなす。
+function endMeaningComposition() {
+  if (!composingMeaningInput) return;
+  composingMeaningInput = null;
+  // 少し待つのは、変換を終わらせた「保存」の押下や、続けて始めた次の変換を作り直しで切らないため。
+  window.setTimeout(() => {
+    if (activeStepId === "library" && dirtyPanels.has("library")) renderDirtyActivePanel();
+  }, 300);
+}
+elements.savedList.addEventListener("compositionstart", (event) => { composingMeaningInput = event.target; });
+elements.savedList.addEventListener("compositionend", endMeaningComposition);
+elements.savedList.addEventListener("focusout", endMeaningComposition);
+document.addEventListener("visibilitychange", endMeaningComposition);
+
+elements.savedList.addEventListener("submit", (event) => {
+  const form = event.target.closest("[data-meaning-form]");
+  if (!form) return;
+  event.preventDefault();
+  saveWordMeaning(form);
+});
+
+elements.savedList.addEventListener("keydown", (event) => {
+  const form = event.target.closest("[data-meaning-form]");
+  if (!form) return;
+  // 日本語変換の確定・取り消しのキーでは、保存もやめるもしない
+  if (event.isComposing || event.keyCode === 229) {
+    if (event.key === "Enter") event.preventDefault();
+    return;
+  }
+  if (event.key !== "Escape") return;
+  event.preventDefault();
+  const input = form.querySelector("input");
+  input.value = input.defaultValue;
+  form.querySelector(".meaning-error").textContent = "";
+  form.closest(".saved-item").querySelector("[data-toggle-detail]").focus();
 });
 
 elements.savedList.addEventListener("change", (event) => {
@@ -41248,6 +41748,7 @@ async function restoreImportedV2Room(imported, credential, sourceRoomId) {
     const restored = consolidateSameNameDecks(normalizeState(imported));
     for (const word of restored.words) reviveAgainstDeletion(word, restored.deletions);
     const remote = normalizeState(data.state || defaultState());
+    reviveRestoredDecks(restored, remote.deckDeletions);
     const merged = mergeAppStates(restored, remote, { normalized: true });
     const needsPush = stateSignature(merged) !== stateSignature(remote);
     try {
@@ -41258,6 +41759,7 @@ async function restoreImportedV2Room(imported, credential, sourceRoomId) {
     }
     syncState.applyingRemote = true;
     try {
+      clearSavedList();
       appState = merged;
       invalidatePersonalFactorCache();
       currentQuiz = null;
@@ -41421,12 +41923,14 @@ elements.importConfirmButton?.addEventListener("click", async () => {
       const key = deletionKeyForWord({ ...word, deckId: remapDeck(word.deckId) });
       if (nextKeys.has(key)) continue; // 読み込んだデータにも同じ語がある＝消えていない
       // 既にある墓標（ファイル側の新しい記録など）を古い値で上書きしない
-      appState.deletions[key] = Math.max(Number(appState.deletions[key] || 0), deletedAt);
+      appState.deletions[key] = Math.max(Number(appState.deletions[key] || 0), deletionTimeFor(word));
     }
     // 読み込みで戻した語が、手元の削除記録に負けて次の同期で再び消えないようにする
     // （削除より前に書き出したバックアップで戻す場合）。同期先にだけ残る墓標は手元で見えないので、
     // ここでは救えない（従来どおり）。
     for (const word of appState.words) reviveAgainstDeletion(word);
+    reviveRestoredDecks(appState, before.deckDeletions);
+    reviveRestoredMeanings(appState, before);
     // 置換前の「削除済み」（ゴミ箱、30日）も引き継ぐ。墓標は引き継ぐのにゴミ箱の実体だけ捨てると、
     // 同期していない端末ではその語を二度と手元から戻せない（同期端末は次の合流でサーバー経由で戻る）。
     // 単語帳IDは墓標と同じ対応表で読み替える。同じ語は新しい削除の方を採る（同期のマージと同じ）。
@@ -41523,9 +42027,11 @@ elements.clearAllButton.addEventListener("click", () => {
   ];
   const deletions = sanitizeDeletions(appState.deletions, deletedAt);
   const trashPurges = sanitizeTrashPurges(appState.trashPurges, deletedAt);
-  for (const word of appState.words) deletions[deletionKeyForWord(word)] = deletedAt;
+  for (const word of appState.words) deletions[deletionKeyForWord(word)] = deletionTimeFor(word);
+  const deckDeletions = appState.deckDeletions;
   appState = defaultState();
   appState.deletions = deletions;
+  if (deckDeletions) appState.deckDeletions = deckDeletions;
   appState.trash = sanitizeTrash(trash, deletedAt);
   appState.trashPurges = trashPurges;
   candidates = [];
