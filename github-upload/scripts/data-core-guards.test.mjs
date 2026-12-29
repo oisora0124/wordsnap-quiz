@@ -136,6 +136,7 @@ const COMMON = [
   extractFunction("repairFarFutureReviewAt"),
   extractFunction("normalizeLearning"),
   extractFunction("normalizeWord"),
+  extractFunction("compactStateForStorage"),
   extractFunction("localDateString"),
   extractFunction("normalizeStreak"),
   extractFunction("isNextDayString"),

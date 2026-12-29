@@ -37,7 +37,8 @@ function checkedPersistenceSource() {
   const end = html.indexOf("\nfunction defaultState", start);
   assert.ok(start >= 0, "identity切替用の保存確認関数が見つかること");
   assert.ok(end > start, "identity切替用の保存確認関数の終端が見つかること");
-  return html.slice(start, end);
+  // 保存形式の省略はここの関心ではないので素通しにする。
+  return `function compactStateForStorage(state) { return state; }\n${html.slice(start, end)}`;
 }
 
 function evaluateStartupDecision(identity, idFromUrl = "", storedSyncId = "") {

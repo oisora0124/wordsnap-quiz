@@ -80,6 +80,7 @@ function makeWordRuntime() {
     extractFunction("repairFarFutureReviewAt"),
     extractFunction("normalizeLearning"),
     extractFunction("normalizeWord"),
+    extractFunction("compactStateForStorage"),
     extractFunction("localDateString"),
     extractFunction("normalizeStreak"),
     extractFunction("isNextDayString"),
@@ -105,7 +106,7 @@ function makeWordRuntime() {
     extractFunction("mergeLearningState"),
     extractFunction("minPositiveNumber"),
     "globalThis.__wordRuntime = {" +
-      " normalizeHistoryEntries, foldHistoryIntoDaily, normalizeHistoryDaily," +
+      " compactStateForStorage, normalizeHistoryEntries, foldHistoryIntoDaily, normalizeHistoryDaily," +
       " normalizeLearning, normalizeWord, normalizeState, stateSignature," +
       " mergeHistoryEntries, mergeHistoryDaily, mergeLearningState, mergeEnrichData, mergeWord, mergeAppStates," +
       " repairFarFutureReviewAt, normalizeStreak, mergeStreaks, mergeDeckPlacement, localDateString };",
@@ -904,4 +905,136 @@ test("2端末の往復: 時計の狂った端末の値が、正常な端末の�
     "取り込む向きが逆でも未来の復習予定を残さない",
   );
   assert.notEqual(reversed.streak.last, "2030-01-01", "向きが逆でも未来日付を残さない");
+});
+
+// ===== 端末に保存する形の省略（compactStateForStorage） =====
+
+const AT = "2026-01-01T00:00:00.000Z";
+const save = (state) => JSON.stringify(runtime.compactStateForStorage(state));
+const plain = (value) => JSON.parse(JSON.stringify(value));
+function assertRoundTrip(state) {
+  const before = JSON.stringify(state);
+  const saved = save(state);
+  assert.equal(JSON.stringify(state), before, "元の状態は変えない（送信・書き出しの形が変わらない）");
+  assert.deepStrictEqual(
+    plain(runtime.normalizeState(JSON.parse(saved))),
+    plain(runtime.normalizeState(JSON.parse(before))),
+  );
+  assert.deepStrictEqual(
+    plain(runtime.normalizeState(runtime.compactStateForStorage(state))),
+    plain(runtime.normalizeState(state)),
+  );
+}
+
+const baseState = (words, extra = {}) => ({
+  learningSchemaVersion: 1,
+  words,
+  decks: [{ id: "d1", name: "単語帳1", updatedAt: 0 }, { id: "d2", name: "別", updatedAt: 5 }],
+  quizCounter: 3,
+  activeDeckId: "all",
+  savedAt: 1,
+  deletions: {},
+  trash: [],
+  trashPurges: {},
+  streak: { count: 1, last: "2026-01-01" },
+  ...extra,
+});
+
+test("保存の往復: 代表的な語と壊れた値を含んでも normalizeState の結果が変わらない", () => {
+  const word = (id, extra = {}) => runtime.normalizeWord({ id, term: id, meaning: "意味", addedAt: AT, deckId: "d1", ...extra });
+  const words = [
+    word("fresh"),
+    word("learning", { stats: { correct: 1, wrong: 1 }, history: [{ at: AT, correct: true }] }),
+    word("mastered", { learning: { status: "mastered", masteryVerify: "flashcard", srsStage: 3 } }),
+    word("wrongonly", { stats: { correct: 0, wrong: 2 } }),
+    word("fav", { favorite: true, favoriteUpdatedAt: 9, deckId: "d2", deckUpdatedAt: 4 }),
+    word("rich", { cefr: { level: "B1" }, pos: { tag: "n" }, enrich: { examples: ["x"] }, historyDaily: { days: { "2026-01-01": "1+" } } }),
+    // stats があるのに learning が未学習の既定値（省くと推定で mastered に変わる組み合わせ）
+    { ...word("statsonly"), stats: { correct: 3, wrong: 0 } },
+    { ...word("attempted"), learning: { ...word("x").learning, firstAttempted: true } },
+    { id: "bare", term: "bare", meaning: "意味", addedAt: AT, deckId: "d1", stats: { correct: 2, wrong: 0 } },
+    { id: "broken", term: "broken", meaning: "意味", addedAt: AT, deckId: "d1", stats: { correct: -1, wrong: "2" },
+      history: "abc", historyDaily: { days: null }, enrich: "x", cefr: { level: "Z9" }, pos: 3, favorite: "",
+      learning: { status: "zzz", nextReviewAt: 9e15 } },
+    null,
+  ];
+  assertRoundTrip(baseState(words, { trash: [{ id: "t1", word: word("gone"), deletedAt: Date.now() }] }));
+  const saved = JSON.parse(save(baseState([{ ...word("fresh"), future: 1 }])));
+  assert.deepStrictEqual(Object.keys(saved.words[0]).sort(), ["addedAt", "deckId", "future", "id", "meaning", "term"]);
+  assert.ok(JSON.parse(save(baseState([words[6]]))).words[0].stats);
+});
+
+test("保存の往復: 乱数で作った 600 語", () => {
+  let seed = 7;
+  const pick = (list) => list[(seed = (seed * 48271) % 2147483647) % list.length];
+  const words = Array.from({ length: 600 }, (_, i) => ({
+    id: `r${i}`, term: `term${i}`, meaning: "意味", addedAt: AT, deckId: pick(["d1", "d2"]),
+    deckUpdatedAt: pick([0, 0, 5, undefined]),
+    cefr: pick([null, undefined, { level: "A1", estimated: false }]),
+    pos: pick([null, { tag: "v", tags: ["v"] }]),
+    enrich: pick([null, undefined, { pronunciation: null }, { examples: ["e"] }]),
+    favorite: pick([false, true, undefined]),
+    favoriteUpdatedAt: pick([0, 3]),
+    progressUpdatedAt: pick([0, 8]),
+    stats: pick([undefined, { correct: 0, wrong: 0 }, { correct: 2, wrong: 0 }, { correct: 0, wrong: 1 }]),
+    history: pick([undefined, [], [{ at: AT, correct: false }]]),
+    historyDaily: pick([undefined, { days: {} }, { days: { "2026-01-02": "a+" } }]),
+    learning: pick([undefined, runtime.normalizeLearning({}), runtime.normalizeLearning({ stats: { correct: 1 } })]),
+  }));
+  assertRoundTrip(baseState(words));
+  assertRoundTrip(runtime.normalizeState(baseState(words)));
+});
+
+test("保存の大きさ: 未学習 11,000 語 + 学習済み 200 語が 500 万文字未満", () => {
+  const uuid = (i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+  const words = Array.from({ length: 11200 }, (_, i) => runtime.normalizeWord({
+    id: uuid(i), term: `vocabulary${i}`, meaning: "意味の説明はこのくらいの長さ（名詞）", addedAt: AT, deckId: uuid(0),
+    ...(i < 200 ? { stats: { correct: 5, wrong: 1 }, history: Array.from({ length: 6 }, (_, n) => ({ at: `2026-01-0${n + 1}T00:00:00.000Z`, correct: true })) } : {}),
+  }));
+  const size = save(baseState(words)).length;
+  assert.ok(size < 5_000_000, String(size));
+});
+
+test("端末への保存はすべて省略した形を通す", () => {
+  assert.doesNotMatch(html, /(const json =|idb\.set\(STORAGE_KEY,) JSON\.stringify\(appState\)/);
+  assert.match(html, /state: compactStateForStorage\(undoSnapshot\),/);
+});
+
+// ===== 生の履歴からあふれた解答を通算に数える =====
+
+const answers = (from, count) => Array.from({ length: count }, (_, i) => ({
+  at: new Date(Date.UTC(2026, 0, 1) + (from + i) * 3_600_000).toISOString(),
+  correct: (from + i) % 3 !== 0,
+}));
+const solved = (entries, stats) => runtime.normalizeWord({
+  id: "w", term: "apple", meaning: "りんご", addedAt: AT, history: entries,
+  stats: stats || { correct: entries.filter((e) => e.correct).length, wrong: entries.filter((e) => !e.correct).length },
+});
+const total = (word) => word.stats.correct + word.stats.wrong;
+
+test("通算: 同じ 60 回を持つ 2 台が別々に 10 回ずつ解くと 80。順番・再合流でも同じ", () => {
+  const a = solved([...answers(0, 60), ...answers(100, 10)]);
+  const b = solved([...answers(0, 60), ...answers(200, 10)]);
+  const ab = runtime.mergeWord(a, b);
+  const all = [...answers(0, 60), ...answers(100, 10), ...answers(200, 10)];
+  assert.equal(total(ab), 80);
+  assert.equal(ab.stats.correct, all.filter((e) => e.correct).length);
+  assert.deepStrictEqual(plain(runtime.mergeWord(b, a).stats), plain(ab.stats));
+  for (const again of [a, b, ab]) assert.deepStrictEqual(plain(runtime.mergeWord(ab, again).stats), plain(ab.stats));
+  const c = solved([...answers(0, 60), ...answers(300, 10)]);
+  assert.equal(total(runtime.mergeWord(ab, c)), 90);
+  assert.equal(total(runtime.mergeWord(a, runtime.mergeWord(b, c))), 90);
+});
+
+test("通算: 片方の生の履歴と他方の日別にある同じ解答は 1 回だけ数える", () => {
+  const long = solved(answers(0, 70));
+  const short = solved(answers(0, 30));
+  assert.equal(total(runtime.mergeWord(long, short)), 70);
+  assert.equal(total(runtime.mergeWord({ ...short, historyDaily: long.historyDaily }, short)), 30);
+});
+
+test("通算: 日別の古い日が上限で落ちても減らない", () => {
+  const big = solved(answers(0, 2500), { correct: 1700, wrong: 800 });
+  const merged = runtime.mergeWord(big, solved(answers(3000, 10)));
+  assert.ok(merged.stats.correct >= 1700 && merged.stats.wrong >= 800);
 });

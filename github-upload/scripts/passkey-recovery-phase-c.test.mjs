@@ -1379,6 +1379,7 @@ test("反例(2): 候補の保存が IndexedDB を待っている間は、退避�
     "let storageWriteGeneration = 0;",
     extractFunction("beginLocalPersist"),
     extractFunction("endLocalPersist"),
+    "function compactStateForStorage(state) { return state; }",
     extractFunction("persistAppStateCheckedOnce"),
     extractFunction("persistAppStateChecked"),
   ]);
@@ -1555,6 +1556,7 @@ function persistPushSandbox() {
     html.match(/^const SYNC_PUSH_MIN_INTERVAL_MS = .*;$/m)[0],
     extractFunction("beginLocalPersist"),
     extractFunction("endLocalPersist"),
+    "function compactStateForStorage(state) { return state; }",
     extractFunction("persistAppStateCheckedOnce"),
     extractFunction("persistAppStateChecked"),
     extractFunction("scheduleSyncPush"),
@@ -1639,6 +1641,7 @@ test("N1(c): 退避の追加・復旧の確定のガードは、保存待ちの�
     "let storageWriteGeneration = 0;",
     extractFunction("beginLocalPersist"),
     extractFunction("endLocalPersist"),
+    "function compactStateForStorage(state) { return state; }",
     extractFunction("persistAppStateCheckedOnce"),
     extractFunction("persistAppStateChecked"),
   ]);

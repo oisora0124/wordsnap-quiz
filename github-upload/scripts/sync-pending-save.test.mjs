@@ -160,6 +160,7 @@ function sandbox() {
   vm.createContext(ctx);
   vm.runInContext([
     "let storageWriteGeneration = 0;",
+    "function compactStateForStorage(state) { return state; }",
     html.match(/^const SYNC_PUSH_MIN_INTERVAL_MS = .*;$/m)[0],
     ...[
       "beginLocalPersist", "endLocalPersist", "persistAppStateCheckedOnce", "persistAppStateChecked",
