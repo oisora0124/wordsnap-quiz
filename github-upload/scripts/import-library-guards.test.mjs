@@ -198,26 +198,33 @@ test("取り込み: 内蔵の単語帳は従来どおり全行読める", () => 
 // ============================================================================
 // 2. OCR・AI抽出の結果の入れ方
 // ============================================================================
-test("OCRの結果: 待っている間に入力欄が変わっていなければ置き換え、変わっていれば末尾に足す", () => {
+test("OCRの結果: 同じ画像の読み直しは直前の結果を差し替え、それ以外は末尾に足す", () => {
   const pieces = [
     "const elements = { ocrText: { value: '' } };",
+    "let lastOcr = null;",
     extractFunction("applyOcrText"),
     "globalThis.__o = { apply: applyOcrText, el: elements.ocrText };",
   ];
   const sandbox = {};
   new Script(pieces.join("\n\n"), { filename: "import-library-ocr.js" }).runInNewContext(sandbox);
   const o = sandbox.__o;
-  o.el.value = "old";
-  assert.equal(o.apply("ocr result", "old"), false);
-  assert.equal(o.el.value, "ocr result");
-  o.el.value = "typed while waiting  ";
-  assert.equal(o.apply("ocr result", "old"), true, "変わっていたら足す");
-  assert.equal(o.el.value, "typed while waiting\nocr result");
+  o.el.value = "typed";
+  assert.equal(o.apply("page1"), true, "手で入れた内容は残して足す");
+  assert.equal(o.el.value, "typed\npage1");
+  assert.equal(o.apply("page1 retry"), true, "同じ画像の読み直しは差し替える");
+  assert.equal(o.el.value, "typed\npage1 retry");
+  o.el.value = "typed\npage1 fixed";
+  assert.equal(o.apply("page2"), true, "直した後は消さずに足す");
+  assert.equal(o.el.value, "typed\npage1 fixed\npage2");
   o.el.value = "   ";
-  assert.equal(o.apply("ocr result", "old"), false, "空白だけなら置き換える");
+  assert.equal(o.apply("ocr result"), false, "空白だけなら置き換える");
   assert.equal(o.el.value, "ocr result");
+  assert.equal(o.apply("  "), false);
+  assert.equal(o.el.value, "ocr result", "何も読めなければ触らない");
+  // 新しい画像を読んだら控えを捨てる（次の結果は末尾に足す）
+  assert.match(extractFunction("loadEditorImage"), /lastOcr = null;/);
   // 端末内OCR・AI抽出の両方がこれを通す。読み取り中はサンプル集の追加も止める
-  assert.match(html, /const appended = applyOcrText\(result\.text, inputAtStart\);[\s\S]*?const appended = applyOcrText\(result\.text, inputAtStart\);/);
+  assert.match(html, /const appended = applyOcrText\(result\.text\);[\s\S]*?const appended = applyOcrText\(result\.text\);/);
   assert.match(extractFunction("lockOcrUiForRun"), /elements\.sampleChips\.querySelectorAll\("button"\)/);
 });
 
@@ -723,6 +730,7 @@ test("補完の保存をまとめても、最後の変更はキューが空に�
     "const resolvePosOnce = async () => ({ tag: 'n', tags: ['n'] });",
     "const scheduleIdleTask = (cb) => { setTimeout(cb, 0); };",
     "const normalizeTerm = (t) => String(t).trim().toLowerCase();",
+    extractFunction("pickPosTag"),
     extractFunction("queueMetadataPrefetch"),
     `async ${extractFunction("runMetadataPrefetchBatch")}`,
     "globalThis.__q = { queue: queueMetadataPrefetch, persisted: () => persisted, running: () => prefetchRunning };",
@@ -750,6 +758,7 @@ test("端末内OCR: 2列モードで中断しても未処理の切り出しCanva
 test("OCRの結果: 何も読み取れなかったときは入力欄を消さない", () => {
   const pieces = [
     "const elements = { ocrText: { value: '' } };",
+    "let lastOcr = null;",
     extractFunction("applyOcrText"),
     "globalThis.__o = { apply: applyOcrText, el: elements.ocrText };",
   ];

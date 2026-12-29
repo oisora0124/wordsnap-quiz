@@ -1054,7 +1054,7 @@ test("配線: 行の単語帳選択で移動できなかったときは選択欄
 });
 
 test("単語帳の新規作成: 表示が切り替わるので選択を捨てる", () => {
-  const body = extractFunction("addDeck");
+  const body = extractFunction("submitDeckName");
   assert.match(body, /appState\.activeDeckId = deck\.id;\s*\n(?:\s*\/\/[^\n]*\n)*\s*selectedIds\.clear\(\);/);
 });
 
