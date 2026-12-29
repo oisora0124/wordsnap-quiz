@@ -167,7 +167,7 @@ function sandbox() {
       "holdSyncPush", "holdSyncPull", "heldSyncTargetMatches", "resumeHeldSync",
       "scheduleSyncPush", "reserveSyncPush", "flushPendingSyncPush", "flushPendingSyncPushBeforeSwitch",
       "scheduleSyncRetry", "pushWordsnapState", "pullWordsnapState", "bumpSyncRequestGen",
-      "forcePushOverwrite", "restoreFromRevision", "restoreNativeV2AfterFailedLegacySwitch",
+      "forcePushOverwrite", "restoreFromRevision", "restoreNativeV2AfterFailedLegacySwitch", "markSyncedThrough",
     ].map(extractFunction),
   ].join("\n"), ctx);
   ctx.finishIdb = (ok) => idbWaits.shift().done(ok);
@@ -675,7 +675,7 @@ function legacySwitchSandbox(id = LEGACY) {
     "let pendingSyncSwitchWarning = null;",
     "let connectedSyncTarget = '', syncTargetHalted = false;",
     ...[
-      "adoptForeignSyncId", "hideSyncMergeOffer", "showSyncMergeOffer", "connectWordsnapSync",
+      "saveSetting", "storeSyncId", "adoptForeignSyncId", "hideSyncMergeOffer", "showSyncMergeOffer", "connectWordsnapSync", "markSyncedThrough",
       "syncSwitchWarningFor", "hasUnsentSyncChanges", "shouldPauseSyncSwitch", "switchNativeV2ToForeignLegacy",
       "showSyncSwitchConfirm", "armDangerButton", "extractSyncIdFromJoinInput",
       "legacySyncEndpoint", "v2SyncEndpoint", "syncRequest", "syncPutState", "buildSyncPayloadState",

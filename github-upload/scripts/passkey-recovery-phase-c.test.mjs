@@ -198,6 +198,7 @@ function adoptSandbox({ localWords = [], localTrash = [], remoteState, choose = 
     pushWordsnapState: () => calls.push(["push"]),
     setV2Busy: () => {},
     setV2Status: (m) => calls.push(["status", m]),
+    setSyncStatus: (m, mode) => calls.push(["syncStatus", m, mode || ""]),
     v2SyncEndpoint: (roomId) => `/api/wordsnap-state?room=${roomId}`,
     v2Fetch: async (url, options) => {
       requests.push({ url, method: options.method, body: options.body ? JSON.parse(options.body) : null });
@@ -286,6 +287,13 @@ test("adoptV2Room: 通常の合流は、別タブで同期先が変わってい�
     assert.deepEqual(ctx.calls.filter(([k]) => ["activate", "persist", "offerUndo"].includes(k)), []);
     assert.match(ctx.calls.filter(([k]) => k === "status").at(-1)[1], /別のタブで同期先が変わった/);
   }
+});
+
+test("adoptV2Room: 合流に成功したら、同期の欄の「単語を追加すると…」を今の状態の文に差し替える", async () => {
+  const ctx = adoptSandbox({ remoteState: REMOTE() });
+  await ctx.adoptV2Room(CREDENTIAL);
+  assert.deepEqual(ctx.calls.filter(([k]) => k === "syncStatus"), [["syncStatus", "✓ 引き継ぎコードの同期先とそろいました。", "live"]]);
+  assert.match(ctx.calls.filter(([k]) => k === "status").at(-1)[1], /合流しました/);
 });
 
 test("adoptV2Room: onBeforeReplace は置換前に必ず呼ばれ、null なら何も変えない", async () => {
