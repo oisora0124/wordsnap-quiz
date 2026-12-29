@@ -909,3 +909,17 @@ test("発行経路は1つで、他から呼ばれない", async () => {
   assert.match(bootstrap, /establishLegacyIdentity\(\)/);
   assert.match(bootstrap, /startSyncWithEstablishedIdentity\(/, "必ず出口を通ること");
 });
+
+test("V2発行が507なら従来方式の部屋を作らず、10分おいた後の保存でやり直す", async () => {
+  const run = await makeInit({ issueAllowed: true, issueResponse: { status: 507, body: { error: "満杯です" } } });
+  assert.ok(!run.names.includes("generatePrivateKey"), "個人キーを作らないこと");
+  assert.ok(!run.names.includes("connectWordsnapSync"));
+  assert.ok(run.names.includes("removePendingV2Credential"), "控えを片付けること");
+  assert.ok(run.names.includes("releaseIdentityClaim"), "claimを解放すること");
+  assert.equal(run.status.at(-1), "満杯です");
+  run.context.startSyncForFirstWord();
+  assert.equal(run.trace.filter((e) => e[0] === "v2Fetch").length, 1, "10分間は送らないこと");
+  run.syncState.storageFull.until = 0;
+  await run.context.startSyncForFirstWord();
+  assert.equal(run.trace.filter((e) => e[0] === "v2Fetch").length, 2);
+});

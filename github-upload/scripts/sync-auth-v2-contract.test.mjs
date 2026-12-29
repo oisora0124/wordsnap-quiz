@@ -423,7 +423,7 @@ test("Phase 0前のlegacy代表応答がバイト単位で不変である", asyn
         oversized: {
           status: 413,
           headers: commonHeaders,
-          body: '{"error":"body too large"}',
+          body: '{"error":"送るデータが大きすぎます。"}',
         },
       },
     );
@@ -479,7 +479,7 @@ test("V2 createからCAS・force・履歴・復元までroomId応答を維持す
       body: { state: initial },
     });
     assert.equal(rejectedRetry.response.status, 403);
-    assert.deepEqual(rejectedRetry.data, { error: "forbidden" });
+    assert.deepEqual(rejectedRetry.data, { error: "保存先を確認できませんでした。" });
     assert.equal(db.rows.size, 1);
 
     const loaded = await requestV2(db);
@@ -587,7 +587,7 @@ test("V2の作成・更新は保存するJSONがUTF-8で24MBを超えた場合�
   const create = (body) => requestV2(db, { method: "PUT", query: { create: 1 }, body });
   const rejected = await create(tooLarge);
   assert.equal(rejected.response.status, 413);
-  assert.deepEqual(rejected.data, { error: "state too large" });
+  assert.deepEqual(rejected.data, { error: "保存するデータが大きすぎます。" });
   assert.equal(db.rows.size, 0);
 
   const atLimit = body("");
@@ -595,7 +595,7 @@ test("V2の作成・更新は保存するJSONがUTF-8で24MBを超えた場合�
   const update = (body) => requestV2(db, { method: "PUT", body });
   const rejectedUpdate = await update(tooLarge);
   assert.equal(rejectedUpdate.response.status, 413);
-  assert.deepEqual(rejectedUpdate.data, { error: "state too large" });
+  assert.deepEqual(rejectedUpdate.data, { error: "保存するデータが大きすぎます。" });
   assert.equal((await update(atLimit)).data.stateRev, 2);
 });
 
@@ -615,7 +615,7 @@ test("V2認可は誤secret・未存在room・形式不正を同じ403にする",
 
   for (const result of [wrongSecret, missingRoom, malformedRoom, malformedSecret]) {
     assert.equal(result.response.status, 403);
-    assert.deepEqual(result.data, { error: "forbidden" });
+    assert.deepEqual(result.data, { error: "保存先を確認できませんでした。" });
   }
   assert.ok(timingSafeEqualCalls >= 4, "全認可失敗で固定長byte列のtiming-safe比較を実行する");
 });
@@ -644,7 +644,7 @@ test("V2 createはIP別の固定窓で10回を許可し、超過後429・窓経�
       ip,
     });
     assert.equal(limited.response.status, 429);
-    assert.deepEqual(limited.data, { error: "rate limited", code: "rate-limited" });
+    assert.deepEqual(limited.data, { error: "短時間に操作が集中したため制限中です。しばらくしてからお試しください。", code: "rate-limited" });
     assert.equal(db.rateLimits.get(`v2-create:${ip}`).count, 10);
 
     now += 60 * 60 * 1000;
@@ -704,11 +704,11 @@ test("V2認証失敗は30回後に429へ切り替わり、認可成功は超過�
   for (let attempt = 0; attempt < 30; attempt += 1) {
     const forbidden = await requestV2(db, { secret: WRONG_ROOM_SECRET, ip });
     assert.equal(forbidden.response.status, 403);
-    assert.deepEqual(forbidden.data, { error: "forbidden" });
+    assert.deepEqual(forbidden.data, { error: "保存先を確認できませんでした。" });
   }
   const limited = await requestV2(db, { secret: WRONG_ROOM_SECRET, ip });
   assert.equal(limited.response.status, 429);
-  assert.deepEqual(limited.data, { error: "rate limited", code: "rate-limited" });
+  assert.deepEqual(limited.data, { error: "短時間に操作が集中したため制限中です。しばらくしてからお試しください。", code: "rate-limited" });
 
   const authFailKey = `v2-auth-fail:${ip}`;
   assert.equal(db.rateLimits.get(authFailKey).count, 30);
@@ -728,7 +728,7 @@ test("V2 upgradeはIP別に20回を許可し、超過中は書き込まず429に
   }
   const limited = await requestUpgrade(db, { ip });
   assert.equal(limited.response.status, 429);
-  assert.deepEqual(limited.data, { error: "rate limited", code: "rate-limited" });
+  assert.deepEqual(limited.data, { error: "短時間に操作が集中したため制限中です。しばらくしてからお試しください。", code: "rate-limited" });
   assert.equal(db.rateLimits.get(`v2-upgrade:${ip}`).count, 20);
 });
 
@@ -743,7 +743,7 @@ test("rate_limits未作成でもV2の本来の成功・認証失敗応答をfail
 
   const forbidden = await requestV2(db, { secret: WRONG_ROOM_SECRET });
   assert.equal(forbidden.response.status, 403);
-  assert.deepEqual(forbidden.data, { error: "forbidden" });
+  assert.deepEqual(forbidden.data, { error: "保存先を確認できませんでした。" });
 });
 
 test("鍵リングは全kidを検証し、旧kid一致後に現行kidへlazy re-hashする", async () => {
@@ -892,7 +892,7 @@ test("並行createの制約競合後は再SELECTでtiming-safeな冪等判定を
     body: { state: sampleState("loser-wrong-secret") },
   });
   assert.equal(rejected.response.status, 403);
-  assert.deepEqual(rejected.data, { error: "forbidden" });
+  assert.deepEqual(rejected.data, { error: "保存先を確認できませんでした。" });
   assert.equal(rejectedDb.rows.size, 1);
   assert.equal(rejectedDb.rows.has(winningStateKey), true);
 });
@@ -915,7 +915,7 @@ test("upgrade判定表とdual-acceptの同一rev系列を完全実装する", as
 
   const wrongSecret = await requestUpgrade(db, { secret: WRONG_ROOM_SECRET });
   assert.equal(wrongSecret.response.status, 403);
-  assert.deepEqual(wrongSecret.data, { error: "forbidden" });
+  assert.deepEqual(wrongSecret.data, { error: "保存先を確認できませんでした。" });
 
   const alreadyUpgraded = await requestUpgrade(db, { roomId: SECOND_ROOM_ID });
   assert.equal(alreadyUpgraded.response.status, 409);
@@ -966,7 +966,7 @@ test("upgradeのD1失敗は5xxとなり、資格情報の再試行余地を残�
   const db = new FakeD1([], { failRoomInserts: 1 });
   const failed = await requestUpgrade(db);
   assert.equal(failed.response.status, 500);
-  assert.deepEqual(failed.data, { error: "storage unavailable" });
+  assert.deepEqual(failed.data, { error: "サーバーの保存領域を使えません。時間をおいてお試しください。", code: "storage-unavailable" });
   assert.equal(db.rooms.size, 0);
 
   const retried = await requestUpgrade(db);

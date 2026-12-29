@@ -19,7 +19,7 @@
 // network-first のフォールバックでその古い本体が表示される（1.0.77 が出る事故）。
 // 版を埋め込めばリリースのたびに中身が変わり、入れ直し→本体の取り直し→
 // activate で旧キャッシュ削除、まで自動で起きる。
-const APP_REV = "1.0.178";
+const APP_REV = "1.7.0";
 const CACHE_NAME = `wordsnap-v7-${APP_REV}`;
 // OCRの実行コード・言語データ（計十数MB）はアプリの版と別のキャッシュに置き、更新で消さない。
 // 版ごとに消していた頃は、アプリ更新後にオフラインになると以前使えたOCRが起動できなかった。
@@ -102,11 +102,13 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          if (!response.ok) return response;
           // ?w= の個人キーをCache Storageへ残さず、キー切替ごとの重複も作らない。
           const navigationCacheUrl = new URL("./", self.registration.scope).href;
           const scopePath = new URL(navigationCacheUrl).pathname;
-          if (url.pathname !== scopePath && url.pathname !== `${scopePath}index.html`) return response;
+          const isApp = url.pathname === scopePath || url.pathname === `${scopePath}index.html`;
+          // 配信側の障害（5xx）では、手元の本体があれば開けるようにする。
+          if (isApp && response.status >= 500) return caches.match("./").then((cached) => cached || response);
+          if (!response.ok || !isApp) return response;
           const copy = response.clone();
           return caches
             .open(CACHE_NAME)
