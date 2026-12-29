@@ -2141,6 +2141,15 @@ html::view-transition {
   min-width: 7.5rem;
 }
 
+/* 貼り付けた長い行が狭い画面で横にはみ出さないようにする。 */
+.candidate-notice {
+  overflow-wrap: anywhere;
+}
+
+.candidate-notice p {
+  margin: 0;
+}
+
 .ocr-local-note {
   flex-basis: 100%;
   margin: 0;
@@ -6587,6 +6596,7 @@ accurate 正確な"
             <button id="saveParsedButton" class="secondary" type="button" disabled>候補を保存</button>
           </div>
         </div>
+        <div id="candidateNotice" class="ocr-notice candidate-notice" role="status" hidden></div>
         <!-- JSが動く前・動かないときも、renderCandidates() が出す空状態の案内と同じ内容を出す
              （CANDIDATE_EMPTY_GUIDE_HTML と一致させること。ずれはテストが落とす）。 -->
         <div id="candidateList" class="word-list empty empty-guide">
@@ -7487,7 +7497,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.174</span>
+        <span class="app-footer-version">バージョン 1.0.175</span>
         <span class="app-footer-note">
           ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
         </span>
@@ -7673,7 +7683,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.174";
+  const APP_REV = "1.0.175";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -18313,6 +18323,7 @@ const elements = {
   importFirstRunHint: document.querySelector("#importFirstRunHint"),
   sampleDetails: document.querySelector("#sampleDetails"),
   saveParsedButton: document.querySelector("#saveParsedButton"),
+  candidateNotice: document.querySelector("#candidateNotice"),
   saveDeckSelect: document.querySelector("#saveDeckSelect"),
   candidateList: document.querySelector("#candidateList"),
   candidateCount: document.querySelector("#candidateCount"),
@@ -20124,6 +20135,7 @@ const undoStorageKeyFor = (id) => `wordsnap-undo:v1:${id}`;
 let UNDO_STORAGE_KEY = undoStorageKeyFor(clientId);
 let appState = loadState();
 let candidates = [];
+let candidateNotice = null; // 直前の変換で利用者に知らせること（parseVocabulary の結果と貼り付けた行）
 let wordSearchQuery = "";
 // 一覧の並び替えモード（added=追加順 / accuracy=正答率が低い順 / wrong=間違えた回数が多い順）
 let wordSortMode = "added";
@@ -27583,11 +27595,14 @@ function firstMeaning(text) {
   if (latin > 0) t = t.slice(0, latin);
   t = t.split(/[、,，;；。．・/]/)[0];
   // 「apple(りんご)」「apple（りんご）」のように訳を括弧で囲む書き方では、閉じ括弧が訳の末尾に残る
-  return t
-    .replace(/\s+/g, "")
-    .replace(/^[（(\[［「『【]+/, "")
-    .replace(/[)）\]］」』】]+$/, "")
-    .trim();
+  t = t.replace(/\s+/g, "").replace(/^[（(\[［「『【]+/, "");
+  // 「本（書籍）」の閉じ括弧は残す。開きより多い閉じ括弧だけを末尾から外す。
+  let extra = (t.match(/[)）\]］」』】]/g)?.length || 0) - (t.match(/[（(\[［「『【]/g)?.length || 0);
+  while (extra > 0 && /[)）\]］」』】]$/.test(t)) {
+    t = t.slice(0, -1);
+    extra -= 1;
+  }
+  return t.trim();
 }
 
 // 日本語で始まる行の末尾に、意味として取り込まれずに捨てられる英単語があるかを返す。
@@ -27631,7 +27646,15 @@ function parseVocabulary(text, deckId = null) {
   const existingWords = deckId
     ? appState.words.filter((word) => word.deckId === deckId)
     : appState.words;
-  const savedTerms = new Set(existingWords.map((word) => normalizeTerm(word.term)));
+  // 保存済みの語 → 持っている訳。違う訳で取り込まれたことを知らせるのに使う。
+  const savedTerms = new Map();
+  for (const word of existingWords) {
+    const key = normalizeTerm(word.term);
+    const saved = savedTerms.get(key) || [];
+    saved.push(String(word.meaning || ""));
+    savedTerms.set(key, saved);
+  }
+  const savedDiffs = new Map();
 
   const trashEntries = deckId
     ? (appState.trash || []).filter((entry) => (entry.word?.deckId || null) === deckId)
@@ -27639,7 +27662,9 @@ function parseVocabulary(text, deckId = null) {
   const trashedTerms = new Set(trashEntries.map((entry) => normalizeTerm(entry.word.term)));
 
   const parsed = [];
-  const claimedTerms = new Set(); // 同じ貼り付け内での重複候補を弾く
+  const claimedTerms = new Map(); // 同じ貼り付け内の既出語 → 候補（別の訳はここへまとめる）
+  let mergedCount = 0;
+  let firstMerged = null; // 確認画面の案内に出す例
   let newCount = 0;
   let dupSavedCount = 0;
   let dupTrashCount = 0;
@@ -27659,16 +27684,54 @@ function parseVocabulary(text, deckId = null) {
   };
 
   // term/meaning を候補として確定できるか判定する。
-  // "new" | "dup-saved" | "dup-input" | "dup-trash" | "invalid" のいずれかを返す。
+  // "new" | "merged" | "dup-saved" | "dup-input" | "dup-trash" | "invalid" のいずれかを返す。
   const resolve = (term, meaning) => {
     const pair = validPair(term, meaning);
     if (!pair) return "invalid";
     const key = normalizeTerm(pair.term);
     if (!key) return "invalid";
-    if (savedTerms.has(key)) return "dup-saved"; // 実際に保存済みの単語との重複
-    if (claimedTerms.has(key)) return "dup-input"; // 同じ貼り付け内で既出（保存済みではない）
+    const saved = savedTerms.get(key);
+    if (saved) {
+      // 保存済みの訳は書き換えず、違う訳だけを知らせる。取り込み時と同じ切り詰め後とも比べ、同じ行の再貼り付けは出さない。
+      const known = new Set(
+        saved.flatMap((m) => m.split("／")).flatMap((m) => [normalizeMeaning(m), normalizeMeaning(firstMeaning(m))]),
+      );
+      const diff = savedDiffs.get(key) || { term: pair.term, saved: saved.join("／"), incoming: [] };
+      for (const sense of pair.meaning.split("／")) {
+        if (!sense.trim() || known.has(normalizeMeaning(sense)) || diff.incoming.includes(sense.trim())) continue;
+        diff.incoming.push(sense.trim());
+        savedDiffs.set(key, diff);
+      }
+      return "dup-saved"; // 実際に保存済みの単語との重複
+    }
+    const claimed = claimedTerms.get(key);
+    if (claimed) {
+      // 別の訳を黙って捨てないようにまとめる。長くなりすぎないよう4つまで。
+      const senses = claimed.meaning.split("／");
+      const known = new Set(senses.map(normalizeMeaning));
+      let added = false;
+      for (const sense of pair.meaning.split("／")) {
+        if (senses.length >= 4) break;
+        if (!sense.trim() || known.has(normalizeMeaning(sense))) continue;
+        known.add(normalizeMeaning(sense));
+        senses.push(sense.trim());
+        added = true;
+      }
+      if (!added) return "dup-input";
+      claimed.meaning = senses.join("／");
+      firstMerged ||= claimed;
+      return "merged";
+    }
     if (trashedTerms.has(key)) return "dup-trash";
-    claimedTerms.add(key);
+    // 1行に「／」で並んだ訳も、まとめるときと同じく空と重複を除いて4つまでにする。
+    const senses = new Map();
+    for (const sense of pair.meaning.split("／")) {
+      const id = normalizeMeaning(sense);
+      if (id && !senses.has(id)) senses.set(id, sense.trim());
+    }
+    if (senses.size === 0) return "invalid";
+    pair.meaning = [...senses.values()].slice(0, 4).join("／");
+    claimedTerms.set(key, pair);
     parsed.push(pair);
     return "new";
   };
@@ -27699,6 +27762,7 @@ function parseVocabulary(text, deckId = null) {
         unreadableLines.push(lineNo);
       } else {
         if (outcome === "new") newCount++;
+        else if (outcome === "merged") mergedCount++;
         else if (outcome === "dup-saved") dupSavedCount++;
         else if (outcome === "dup-input") dupInputCount++;
         else if (outcome === "dup-trash") dupTrashCount++;
@@ -27731,6 +27795,10 @@ function parseVocabulary(text, deckId = null) {
         const outcome = meaning ? resolve(pendingTerm, meaning) : "invalid";
         if (outcome === "new") {
           newCount++;
+          pendingTerm = null;
+          pendingTermLine = null;
+        } else if (outcome === "merged") {
+          mergedCount++;
           pendingTerm = null;
           pendingTermLine = null;
         } else if (outcome === "dup-saved") {
@@ -27776,7 +27844,8 @@ function parseVocabulary(text, deckId = null) {
   // 保留していた見出し語は行を戻って記録されるため、そのままだと「2行目・1行目」と
   // 並ぶ。利用者は上から直すので、行番号は昇順にしてから返す。
   unreadableLines.sort((a, b) => a - b);
-  return { candidates: parsed, newCount, dupSavedCount, dupInputCount, dupTrashCount, unreadableLines };
+  return { candidates: parsed, newCount, dupSavedCount, dupInputCount, dupTrashCount, mergedCount, mergedExample: firstMerged?.meaning || "",
+    dupSavedDiffs: Array.from(savedDiffs.values(), (d) => ({ ...d, incoming: d.incoming.join("／") })), unreadableLines };
 }
 
 // 最大5行まで「N行目」を列挙し、残りは「ほか◯行」でまとめる。
@@ -27787,9 +27856,17 @@ function formatLineNumbers(lineNumbers) {
   return shown.join("・");
 }
 
+// 保存済みと訳が違う語を最大5件まで並べる。
+function formatSavedDiffs(diffs) {
+  const shown = diffs.slice(0, 5).map((d) => `${d.term}（保存済み: ${d.saved} → 入力: ${d.incoming}）`);
+  if (diffs.length > shown.length) shown.push(`ほか${diffs.length - shown.length}語`);
+  return `保存済みの単語と訳が違うもの: ${shown.join("、")}`;
+}
+
 // parseVocabulary() の結果から、内訳がわかる変換結果メッセージを組み立てる。
 function buildParseResultMessage(result) {
-  const { newCount, dupSavedCount, dupInputCount = 0, dupTrashCount, unreadableLines } = result;
+  const { newCount, dupSavedCount, dupInputCount = 0, dupTrashCount, unreadableLines, dupSavedDiffs = [] } = result;
+  const diffNote = dupSavedDiffs.length > 0 ? `${formatSavedDiffs(dupSavedDiffs)}。` : "";
   const dupTotal = dupSavedCount + dupTrashCount;
 
   if (newCount === 0 && dupTotal === 0 && unreadableLines.length === 0) {
@@ -27799,12 +27876,12 @@ function buildParseResultMessage(result) {
   // 新規候補が0件で、読み取れない行もなく、すべてが重複だったケース
   if (newCount === 0 && dupTotal > 0 && unreadableLines.length === 0) {
     if (dupSavedCount > 0 && dupTrashCount > 0) {
-      return `入力された${dupTotal}語はすべて保存済みか削除済みの記録と重複しています。新しい単語を貼り付けてください。`;
+      return `入力された${dupTotal}語はすべて保存済みか削除済みの記録と重複しています。新しい単語を貼り付けてください。${diffNote}`;
     }
     if (dupTrashCount > 0) {
       return `入力された${dupTotal}語はすべて削除済みの記録と重複しています。新しい単語を貼り付けてください。`;
     }
-    return `入力された${dupTotal}語はすべて保存済みです。新しい単語を貼り付けてください。`;
+    return `入力された${dupTotal}語はすべて保存済みです。新しい単語を貼り付けてください。${diffNote}`;
   }
 
   const parts = [];
@@ -27830,7 +27907,7 @@ function buildParseResultMessage(result) {
     );
   }
 
-  return parts.join("");
+  return parts.join("") + diffNote;
 }
 
 function validPair(term, meaning) {
@@ -29972,6 +30049,40 @@ const CANDIDATE_EMPTY_GUIDE_HTML =
   "<p>手順 1 で文字を貼り付けるか写真から読み取り、<strong>「単語リストに変換」</strong>を押すと、ここに候補が出ます。</p>" +
   '<button type="button" class="secondary" data-goto-step="import">手順 1（取り込む）へ</button>';
 
+// 変換で入らなかった・まとめた分を確認画面で知らせる。#status は画面が切り替わると見えないため。
+function renderCandidateNotice() {
+  const box = elements.candidateNotice;
+  if (candidates.length === 0) candidateNotice = null;
+  const paragraphs = [];
+  const add = (text) => {
+    const p = document.createElement("p");
+    p.textContent = text;
+    paragraphs.push(p);
+  };
+  const { mergedCount = 0, mergedExample = "", dupSavedCount = 0, dupTrashCount = 0, unreadable = [], dupSavedDiffs = [] } =
+    candidateNotice || {};
+  if (mergedCount > 0) add(`同じ単語の別の訳を ${mergedCount} 件まとめました（例: ${mergedExample}）。`);
+  if (dupSavedCount > 0) add(`${dupSavedCount} 語は保存済みのため入れていません。`);
+  if (dupSavedDiffs.length > 0) add(`${formatSavedDiffs(dupSavedDiffs)}。`);
+  if (dupTrashCount > 0) add(`${dupTrashCount} 語は削除済みのため入れていません。`);
+  if (unreadable.length > 0) {
+    const shown = unreadable.slice(0, 5).map(({ lineNo, text }) => {
+      const chars = Array.from(text.trim());
+      return `${lineNo}行目「${chars.length > 30 ? `${chars.slice(0, 30).join("")}…` : chars.join("")}」`;
+    });
+    if (unreadable.length > shown.length) shown.push(`ほか${unreadable.length - shown.length}行`);
+    add(`${unreadable.length} 行を読み取れませんでした: ${shown.join("、")}`);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "secondary";
+    button.setAttribute("data-goto-step", "import");
+    button.textContent = "手順 1 に戻って直す";
+    paragraphs.push(button);
+  }
+  box.replaceChildren(...paragraphs);
+  box.hidden = paragraphs.length === 0;
+}
+
 function renderCandidates(options = {}) {
   // 候補の欄を入力中（日本語入力の変換中を含む）に同期の反映などで作り直すと、フォーカスと未確定の
   // 文字が消える。入力中は作り直さず「次に描くべき」印だけ付け、欄から離れたとき（focusout）に描く。
@@ -29989,6 +30100,7 @@ function renderCandidates(options = {}) {
   }
   elements.candidateCount.textContent = `候補 ${candidates.length}件`;
   elements.saveParsedButton.disabled = candidates.length === 0;
+  renderCandidateNotice();
 
   if (candidates.length === 0) {
     elements.candidateList.className = "word-list empty empty-guide";
@@ -34806,13 +34918,17 @@ function spellingDistance(a, b) {
 // 3文字未満での判定は「する」「な」等が偶然一致して誤って除外しすぎるため行わない。
 function meaningsTooClose(a, b) {
   const strip = (v) => normalizeMeaning(v).replace(/[（(][^）)]*[）)]/g, "").trim();
-  const x = strip(a);
-  const y = strip(b);
-  if (!x || !y) return false;
-  if (x === y) return true;
-  const shorter = x.length <= y.length ? x : y;
-  const longer = x.length <= y.length ? y : x;
-  return shorter.length >= 3 && longer.includes(shorter);
+  // まとめた訳（本／予約を入れる）は、どれか1つでも近ければ正解が2つになる。
+  const senses = (v) => strip(v).split("／").map((s) => s.trim()).filter(Boolean);
+  const others = senses(b);
+  return senses(a).some((x) =>
+    others.some((y) => {
+      if (x === y) return true;
+      const shorter = x.length <= y.length ? x : y;
+      const longer = x.length <= y.length ? y : x;
+      return shorter.length >= 3 && longer.includes(shorter);
+    }),
+  );
 }
 
 // options.preferDifferentPos: 空所補充で使う。意味を4択で問う通常クイズでは
@@ -38871,6 +38987,11 @@ elements.parseButton.addEventListener("click", () => {
   const result = parseVocabulary(elements.ocrText.value, targetDeckId);
   candidates = result.candidates;
   candidateVisibleCount = CANDIDATE_PAGE_SIZE;
+  const lines = elements.ocrText.value.split("\n");
+  candidateNotice = {
+    ...result,
+    unreadable: result.unreadableLines.map((lineNo) => ({ lineNo, text: lines[lineNo - 1] })),
+  };
   // 候補タブを dirty にして、タブ切替時に一度だけ描画する。
   // 先に描画してから setActiveStep() でも描画すると、大量入力時に二重構築になる。
   dirtyPanels.add("candidates");
@@ -38979,10 +39100,10 @@ elements.saveParsedButton.addEventListener("click", async () => {
   const targetDeckId =
     (elements.saveDeckSelect && elements.saveDeckSelect.value) || appState.decks[0].id;
   // Skip words already in the target deck (the save deck may differ from parse time).
-  const inDeck = new Set(
+  const inDeck = new Map(
     appState.words
       .filter((word) => word.deckId === targetDeckId)
-      .map((word) => normalizeTerm(word.term)),
+      .map((word) => [normalizeTerm(word.term), String(word.meaning || "")]),
   );
   // 保存できない候補は「黙って消す」のではなく、理由を付けて確認タブに残す。
   // 以前は不正・重複を除外したうえで candidates を丸ごと空にしていたため、
@@ -38999,13 +39120,31 @@ elements.saveParsedButton.addEventListener("click", async () => {
     }
     const key = normalizeTerm(pair.term);
     if (inDeck.has(key)) {
-      item.problem = `「${deckName(targetDeckId)}」に同じ単語があります。`;
+      // 変換後に保存先を変えると確認画面の案内に出ないので、訳の違いはここで知らせる。
+      const saved = inDeck.get(key);
+      const known = saved?.split("／").map((m) => m.trim());
+      const differs = saved && pair.meaning.split("／").some((m) => !known.includes(m.trim()));
+      const chars = Array.from(saved || "");
+      const note = differs
+        ? `（保存済みの訳: ${chars.length > 30 ? `${chars.slice(0, 30).join("")}…` : saved}）`
+        : "";
+      item.problem = `「${deckName(targetDeckId)}」に同じ単語があります${note}。`;
       rejected.push(item);
       continue;
     }
-    inDeck.add(key);
+    inDeck.set(key, ""); // 候補どうしの重複には、保存済みの訳を添えない
     accepted.push(pair);
     acceptedItems.add(item);
+  }
+  // 1件も保存できないときは、成功表示も「元に戻す」の破棄もしない。
+  if (accepted.length === 0) {
+    window.clearTimeout(inlineSaveNoticeTimer); // 直前の保存の成功通知が、この案内を上書きしないように
+    renderCandidates({ force: true });
+    const message = "保存できる候補がありません。各候補の理由を確認してください。";
+    setStatus(message);
+    showInlineSaveNotice(message, "error"); // #status は取り込み画面にあり、確認画面からは見えない
+    playSound("wrong");
+    return;
   }
   const cleaned = accepted
     .map((item) => ({
@@ -39078,7 +39217,7 @@ elements.saveParsedButton.addEventListener("click", async () => {
     setStatus(
       `単語帳「${deckName(targetDeckId)}」に${cleaned.length}件を保存しました。${keptBack}`,
     );
-    scheduleInlineSaveSuccess(`編集した単語と意味を保存しました（${cleaned.length}件）。`);
+    scheduleInlineSaveSuccess(`${cleaned.length}件を保存しました。`);
     playSound(cleaned.length > 0 ? "save" : "wrong");
     // 保存できなかった候補が残っているときは確認タブに留まる（直せないまま画面が変わらないように）。
     if (cleaned.length > 0 && rejected.length === 0) setActiveStep("quiz", { sound: false });
