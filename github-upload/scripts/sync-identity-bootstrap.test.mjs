@@ -42,6 +42,7 @@ const INIT_SOURCE = [
   sourceBetween("function activateV2Credential", "\nfunction pendingV2Credential"),
   sourceBetween("function updateSyncBadge", "\nfunction stateSignature"),
   sourceBetween("function scheduleSyncPush", "\nfunction reserveSyncPush"),
+  sourceBetween("function personalLinkIsStale", "\nfunction renderV2CredentialUi"),
 ].join("\n");
 
 function fakeElement(key) {
@@ -109,7 +110,7 @@ async function makeInit({
     has: () => true,
   });
 
-  const syncState = { id: "", connected: false, pollTimer: 0, dirtyGen: 0 };
+  const syncState = { id: "", connected: false, pollTimer: 0, dirtyGen: 0, syncedGen: 0 };
   let claimBlocked = claimBlocks;
   let applyCalls = 0;
   // 実物の syncRequestRoute と同じ判定にする。特に isV2Native は
@@ -154,6 +155,7 @@ async function makeInit({
     syncState,
     appState: { words },
     currentQuiz: null,
+    confusionIdentityPending: false,
     activeStepId: "settings",
     localStorage: {
       getItem: (k) => (store.has(k) ? store.get(k) : null),
@@ -908,6 +910,46 @@ test("発行経路は1つで、他から呼ばれない", async () => {
   // 着地保証: 発行しなかったすべての枝で identity を確立する
   assert.match(bootstrap, /establishLegacyIdentity\(\)/);
   assert.match(bootstrap, /startSyncWithEstablishedIdentity\(/, "必ず出口を通ること");
+});
+
+test("取得に一度失敗しても、画面に戻れば定期取得を再開する（接続中と合流停止中は自動で読まない）", async () => {
+  const run = await makeInit({ storedSyncId: LEGACY_A });
+  const pulls = () => run.names.length && run.trace.filter(([name]) => name === "pullWordsnapState").length;
+  const resume = run.windowEvents.get("pageshow");
+  run.syncState.connected = false;
+  run.syncState.busy = true;
+  resume();
+  assert.equal(pulls(), 0, "起動時の接続と二重に取得しない");
+  run.syncState.busy = false;
+  run.context.confusionIdentityPending = true;
+  resume();
+  assert.equal(pulls(), 0, "切り替えに失敗して合流を止めている間は読まない");
+  run.context.confusionIdentityPending = false;
+  resume();
+  assert.equal(pulls(), 1);
+});
+
+test("接続後に保存が無ければ、最初の単語の待ちが解けても余分に送らない", async () => {
+  const run = await makeInit({ words: [] });
+  run.context.appState.words.push({ id: "first-word" });
+  run.context.activateV2Credential({ roomId: ROOM_ID, secret: SECRET, origin: "join" }, 1);
+  assert.ok(!run.trace.some(([name]) => name === "reserveSyncPush"));
+});
+
+test("合流した部屋では、古いデータを指す個人リンクをコピーしない（移行した部屋は従来どおり）", async () => {
+  for (const [origin, copied] of [["", false], ["create", false], ["upgrade", true]]) {
+    const run = await makeInit({ storedSyncId: LEGACY_A });
+    run.context.writeV2Credential({ roomId: ROOM_ID, secret: SECRET, status: "active", origin });
+    const writes = [];
+    run.context.navigator.clipboard.writeText = async (text) => { writes.push(text); };
+    const before = run.trace.length;
+    await run.context.elements.syncCopyLinkButton.click();
+    assert.equal(writes.length, copied ? 1 : 0, origin);
+    if (!copied) {
+      assert.deepEqual(run.trace.slice(before).map(([name]) => name), ["setSyncStatus"]);
+      assert.match(run.trace.at(-1)[1], /引き継ぎコードを使ってください/);
+    }
+  }
 });
 
 test("V2発行が507なら従来方式の部屋を作らず、10分おいた後の保存でやり直す", async () => {

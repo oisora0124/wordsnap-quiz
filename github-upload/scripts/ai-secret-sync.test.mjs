@@ -202,7 +202,7 @@ function makeApp({
 
 // 合流処理も公開HTMLの関数をそのまま走らせる。通信と描画だけを成功応答へ差し替え、
 // activateV2Credentialへ渡された資格情報を観測する。
-async function runSuccessfulV2Join(app, transferCode) {
+async function runSuccessfulV2Join(app, transferCode, overrides = {}) {
   let activated = null;
   app.ctx.elements = {
     ...app.ctx.elements,
@@ -236,11 +236,13 @@ async function runSuccessfulV2Join(app, transferCode) {
     offerUndo: () => {},
     readV2Credential: () => null,
     syncTargetChangedElsewhere: () => false,
+    hasUnsentSyncChanges: () => false,
     recordVerifiedSync: () => {},
     setV2JoinUndoVisible: () => {},
     renderAll: () => {},
     renderV2CredentialUi: () => {},
   });
+  Object.assign(app.ctx, overrides);
   vm.runInNewContext(
     [
       'let v2JoinConfirm = { roomId: "", at: 0 };',
@@ -651,7 +653,7 @@ test("実際に描画されるHTML: トグルONでもvault keyが無ければ同
   assert.ok(!html.includes("キーは暗号化してから他の端末と同期されます"), "成立していない同期を表示しないこと");
   assert.ok(html.includes("暗号鍵がないため"), "同期できない理由を示すこと");
   assert.ok(html.includes("他の端末で引き継ぎコードを取り直し"), "復旧手順を示すこと");
-  assert.ok(html.includes("そのコードから合流し直してください"), "この端末側の操作を示すこと");
+  assert.ok(html.includes("そのコードに切り替え直してください"), "この端末側の操作を示すこと");
 });
 
 test("実際に描画されるHTML: legacy端末にはトグルも同期の説明も出さない", () => {
@@ -1062,4 +1064,35 @@ test("引き継ぎコードの案内が3要素に触れている（貼り付け�
   const joinError = /引き継ぎコードの形式を確認してください。[^"]*/.exec(html);
   assert.ok(joinError, "形式エラーの文言が見つかること");
   assert.ok(joinError[0].includes("wv_"), "形式エラーの説明も3要素目に触れること");
+});
+
+test("コードで切り替えると単語が置き換わる端末は、資格情報が無くても2度目の操作で進む（0語なら確認しない）", async () => {
+  const code = `wr_${"5".repeat(32)}.wk_${"6".repeat(60)}`;
+  for (const words of [[{ term: "keep" }], []]) {
+    const app = makeApp({ syncOn: false });
+    app.setCredential(null);
+    app.ctx.appState.words = words;
+    const first = await runSuccessfulV2Join(app, code);
+    assert.equal(Boolean(first), words.length === 0);
+    if (!words.length) continue;
+    let replaced = false;
+    app.ctx.activateV2Credential = (credential) => { replaced = true; return credential; };
+    await app.ctx.joinV2Room();
+    assert.equal(replaced, true);
+  }
+});
+
+test("同じ部屋のコードを貼り直すとき、未送信の変更があれば、消えることを伝えて2度目で進む", async () => {
+  const code = `wr_${"5".repeat(32)}.wk_${"6".repeat(60)}`;
+  const app = makeApp({ syncOn: false });
+  app.setCredential({ v: 2, status: "active", roomId: `wr_${"5".repeat(32)}`, secret: `wk_${"6".repeat(60)}` });
+  app.ctx.appState.words = [{ term: "keep" }];
+  const said = [];
+  assert.equal(await runSuccessfulV2Join(app, code, { hasUnsentSyncChanges: () => true, setV2Status: (m) => said.push(m) }), null);
+  assert.match(said.at(-1), /まだ送れていない変更.*消える/);
+  assert.doesNotMatch(said.at(-1), /別の新方式データ/);
+  let replaced = false;
+  app.ctx.activateV2Credential = (credential) => { replaced = true; return credential; };
+  await app.ctx.joinV2Room();
+  assert.equal(replaced, true);
 });

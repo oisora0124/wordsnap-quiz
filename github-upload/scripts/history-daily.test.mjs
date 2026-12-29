@@ -745,6 +745,7 @@ test("個人キー付きURLで開いた回だけ、robots の noindex を1つだ
   assert.equal(withKey.length, 1, "2回呼んでも1つだけ");
   assert.deepEqual(withKey[0].attrs, { name: "robots", content: "noindex,nofollow,noarchive" });
 
+  assert.equal(run("?key=abc123").length, 1);
   assert.equal(run("").length, 0, "キーの無いURLでは足さない");
   assert.equal(run("?deck=abc").length, 0, "関係ない引数だけでも足さない");
   assert.equal(run("?w=abc123", true).length, 0, "既にある robots は上書きしない");

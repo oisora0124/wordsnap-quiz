@@ -306,11 +306,12 @@ test("同期先を保存できないときは、同期を始めず、切り替�
     syncTargetChangedElsewhere: () => false, syncSwitchWarningFor: () => null, hasUnsentSyncChanges: () => false,
     shouldPauseSyncSwitch: () => false, cleanSyncId: String,
     syncRequestRoute: () => ({ isV2Native: false, legacyId: "ws_a", expectedSyncId: "ws_a" }),
+    getActiveV2Credential: () => null,
     bumpSyncRequestGen() { throw new Error("同期先を変え始めた"); },
     setSyncStatus: (m) => said.push(m),
   });
   const ctx = make("ws_a");
-  run(ctx, fn("saveSetting"), fn("storeSyncId"), fn("adoptForeignSyncId"), fn("connectWordsnapSync"), fn("startSyncWithEstablishedIdentity"));
+  run(ctx, fn("saveSetting"), fn("storeSyncId"), fn("blockLegacySwitchWhileV2"), fn("adoptForeignSyncId"), fn("connectWordsnapSync"), fn("startSyncWithEstablishedIdentity"));
   assert.equal(ctx.storeSyncId("ws_a"), true, "保存済みなら書き直さない");
   assert.equal(await ctx.adoptForeignSyncId("ws_b"), "pending");
   assert.equal(ctx.elements.syncSwitchWarning.hidden, false, "バナーにも理由を出す");
@@ -350,5 +351,24 @@ test("サーバーと一致して送信不要なら、未送信の扱いを解�
     assert.equal(edited.hasUnsentSyncChanges(), true, `${name}: 照合中の編集`);
     const secret = await reconcile(name, { aiSecretDirtyGen: 1 });
     assert.equal(secret.hasUnsentSyncChanges(), true, `${name}: 送っていないAPIキーの変更`);
+  }
+});
+
+test("オンラインに戻ったら、取得に失敗しても定期取得を始める（切り替え中・合流の停止中・別タブで停止中は始めない）", async () => {
+  const src = /const syncOnReconnect = async \(\) => \{[\s\S]*?\n  \};/.exec(fn("initWordsnapSync"))[0];
+  for (const [connected, adoptInFlight, elsewhere, expected, confusionIdentityPending = false] of [
+    [true, null, false, 1], [false, null, false, 1], [true, {}, false, 0], [true, null, true, 0], [true, null, false, 0, true],
+  ]) {
+    let started = 0;
+    const ctx = {
+      syncState: { connected: false, adoptInFlight }, confusionIdentityPending,
+      startSyncForFirstWord() {}, syncRequestRoute: () => ({ expectedSyncId: "ws_a" }), syncServerAvailable: () => true,
+      pullWordsnapState: async () => { ctx.syncState.connected = connected; return true; },
+      pushWordsnapState: async () => {}, updateSyncBadge() {},
+      syncTargetChangedElsewhere: () => elsewhere, startSyncPolling: () => { started += 1; },
+    };
+    run(ctx, src, "globalThis.go = syncOnReconnect;");
+    await ctx.go();
+    assert.equal(started, expected, JSON.stringify([connected, adoptInFlight, elsewhere]));
   }
 });

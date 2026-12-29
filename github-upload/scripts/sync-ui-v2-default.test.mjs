@@ -148,8 +148,8 @@ test("V2パネル内の「これから移行できます」系（見出し・2�
   assert.ok(unmigratedParagraphs.length >= 3, "移行の説明・発行の説明・注意文の3段落がunmigrated属性を持つこと");
 });
 
-test("「引き継ぎコードで他の端末と合流」ブロックは data-sync-v2-state=migrated（data-sync-identity-uiは外れている）", () => {
-  assert.match(syncBody, /<div data-sync-v2-state="migrated" hidden>\s*<h3>引き継ぎコードで他の端末と合流<\/h3>/);
+test("「引き継ぎコードで他の端末と同じデータを使う」ブロックは data-sync-v2-state=migrated（data-sync-identity-uiは外れている）", () => {
+  assert.match(syncBody, /<div data-sync-v2-state="migrated" hidden>\s*<h3>引き継ぎコードで他の端末と同じデータを使う<\/h3>/);
   const migratedBlockStart = syncBody.indexOf('<div data-sync-v2-state="migrated" hidden>');
   const migratedBlockEnd = syncBody.indexOf("</div>", migratedBlockStart);
   const migratedBlock = syncBody.slice(migratedBlockStart, migratedBlockEnd);
@@ -173,8 +173,8 @@ test(".sync-legacy-tools の summary は「旧方式（個人キー・個人リ�
 });
 
 test("チュートリアル文中のV2案内は新しいsummary名「🔑 引き継ぎコード（おすすめの引き継ぎ方法）」を指している", () => {
-  assert.match(html, /設定の「🔑 引き継ぎコード（おすすめの引き継ぎ方法）」にある引き継ぎコードで合流します/);
-  assert.doesNotMatch(html, /新方式（V2）の同期と引き継ぎ」にある引き継ぎコードで合流します/);
+  assert.match(html, /設定の「🔑 引き継ぎコード（おすすめの引き継ぎ方法）」にある引き継ぎコードで切り替えます/);
+  assert.doesNotMatch(html, /新方式（V2）の同期と引き継ぎ」にある引き継ぎコードで切り替えます/);
 });
 
 test("#syncKeySecurityWarning は「新しい個人キーを発行」の在り処（旧方式（個人キー・個人リンク）の操作）を示す", () => {
@@ -345,7 +345,7 @@ test("applySyncIdentityUi: 移行済み（isV2Native=false・legacyIdあり・V2
 // renderV2CredentialUi: activeの有無で unmigrated/migrated ブロックを出し分ける
 // ============================================================================
 
-function credentialUiSandbox({ credential = null, v2Busy = false } = {}) {
+function credentialUiSandbox({ credential = null, v2Busy = false, extra = [] } = {}) {
   const unmigratedEl = { attrs: { "data-sync-v2-state": "unmigrated" }, hidden: false };
   const migratedEl = { attrs: { "data-sync-v2-state": "migrated" }, hidden: true };
   const elements = {
@@ -360,12 +360,13 @@ function credentialUiSandbox({ credential = null, v2Busy = false } = {}) {
   const context = {
     elements,
     syncState: { v2Busy },
+    personalLinkIsStale: (active) => Boolean(active) && active.origin !== "upgrade",
     refreshAiKeySyncToggleVisibility() {},
     readV2Credential: () => credential,
     v2TransferCode: () => "",
     renderV2RecoveryNotice() {},
+    document: makeFakeDocument([unmigratedEl, migratedEl, ...extra]),
     syncRequestRoute: () => ({ legacyId: "legacy123" }),
-    document: makeFakeDocument([unmigratedEl, migratedEl]),
   };
   const source = [extractFunction("renderV2CredentialUi"), "globalThis.__render = renderV2CredentialUi;"].join("\n\n");
   vm.runInNewContext(source, context);
@@ -378,7 +379,7 @@ test("renderV2CredentialUi: activeがあるとき、unmigratedブロックは隠
   });
   context.__render();
   assert.equal(unmigratedEl.hidden, true, "「これから移行できます」系は隠れること");
-  assert.equal(migratedEl.hidden, false, "「引き継ぎコードで他の端末と合流」が出ること");
+  assert.equal(migratedEl.hidden, false, "「引き継ぎコードで他の端末と同じデータを使う」が出ること");
   assert.equal(elements.syncV2UpgradeButton.disabled, true);
   assert.equal(elements.syncV2CreateButton.disabled, true);
 });
@@ -387,7 +388,7 @@ test("renderV2CredentialUi: activeが無いとき、unmigratedブロックが出
   const { context, elements, unmigratedEl, migratedEl } = credentialUiSandbox({ credential: null });
   context.__render();
   assert.equal(unmigratedEl.hidden, false, "「これから移行できます」系が出ること");
-  assert.equal(migratedEl.hidden, true, "「引き継ぎコードで他の端末と合流」は隠れること");
+  assert.equal(migratedEl.hidden, true, "「引き継ぎコードで他の端末と同じデータを使う」は隠れること");
   assert.equal(elements.syncV2UpgradeButton.disabled, false);
   assert.equal(elements.syncV2CreateButton.disabled, false);
 });
@@ -399,6 +400,31 @@ test("renderV2CredentialUi: pending状態（activeではない）でもunmigrate
   context.__render();
   assert.equal(unmigratedEl.hidden, false);
   assert.equal(migratedEl.hidden, true);
+});
+
+test("合流した部屋では、個人リンクを勧める文を隠して引き継ぎコードの案内を出す", () => {
+  for (const [origin, stale] of [["join", true], ["upgrade", false]]) {
+    const spans = ["ok", "stale"].map((v) => ({ attrs: { "data-personal-link": v }, hidden: v === "stale" }));
+    const { context } = credentialUiSandbox({ credential: { status: "active", origin, roomId: "wr_x" }, extra: spans });
+    context.__render();
+    assert.deepEqual(spans.map((s) => s.hidden), [stale, !stale], origin);
+  }
+  assert.equal(html.match(/<span data-personal-link="ok">/g).length, 9);
+});
+
+test("個人リンクでの復元・引き継ぎを案内する文は、すべて data-personal-link で出し分ける", () => {
+  for (const text of [
+    "機種変更後の復元には個人リンク",
+    "単語データは個人リンクからも",
+    "以前からの引き継ぎ方法です",
+    "同じ個人リンクなのに",
+    "個人キー（＝個人リンク）を知っている人",
+    "<strong>個人リンク</strong>（…?w=",
+  ]) {
+    const before = html.slice(0, html.indexOf(text));
+    const tag = before.lastIndexOf('data-personal-link="ok"');
+    assert.ok(tag > 0 && !/<\/(span|li)>/.test(before.slice(tag)), text);
+  }
 });
 
 test("発行が途中の端末: 再試行の案内は、押せるボタンがある（個人キーがある）ときだけ出す", () => {
