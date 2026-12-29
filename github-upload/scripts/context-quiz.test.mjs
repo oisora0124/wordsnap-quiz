@@ -1075,7 +1075,7 @@ function buildDictionarySandbox({ status = 200, body = [], throwKind = null } = 
     extractFunction("pickExample"),
     // extractFunction は "function 名(" から切り出すため async が落ちる。付け直す。
     "async " + extractFunction("fetchContextFromDictionary"),
-    "globalThis.__d = { fetchContextFromDictionary };",
+    "globalThis.__d = { fetchContextFromDictionary, appState };",
   ];
   const sandbox = {};
   new Script(pieces.join("\n\n"), { filename: "context-quiz-dictionary-check.js" }).runInNewContext(sandbox);
@@ -1450,4 +1450,14 @@ test("旧キャッシュ: 壊れた ai 記録（fitなし）でも無検査で�
   for (const verb of VERBS_ONLY.map((w) => w.term)) {
     assert.ok(!labels.includes(verb), `印だけを見て ${verb} を無検査で通している`);
   }
+});
+
+test("辞書の品詞は全部まとめて保存する（1つだけだと正解が2つの4択になりうる）", async () => {
+  const d = buildDictionarySandbox({
+    body: [{ meanings: [{ partOfSpeech: "noun" }, { partOfSpeech: "verb" }, { partOfSpeech: "noun" }] }],
+  });
+  const word = { ...WORD };
+  d.appState.words.push(word);
+  await d.fetchContextFromDictionary({ ...WORD });
+  assert.deepEqual(JSON.parse(JSON.stringify(word.pos)), { tag: "n", tags: ["n", "v"] });
 });

@@ -680,3 +680,14 @@ test("括弧や引用符に入れた同期キー3形式の値だけを伏せる"
     "「wordsnap=[redacted]」と表示。『syncId=[redacted]』の次に“w=[redacted]”、'syncId=[redacted]'と\"w=[redacted]\"（wordsnap=[redacted]）。" +
     '"?syncId=[redacted]"の後、“ w=[redacted]”の後、 w="[redacted]"です。');
 });
+
+test("Gemini と Groq の API キーは、サーバーでも端末側でも伏せる", async () => {
+  const keys = ["AI" + "za" + "x".repeat(35), "gs" + "k_" + "y".repeat(40)];
+  const db = new FakeD1();
+  await post(db, { appRev: "web", events: [{ kind: "error", name: "Error", detail: `key ${keys.join(" ")} end` }] });
+  assert.equal(db.inserted[0].detail, "key [redacted] [redacted] end");
+  const client = readFileSync(new URL("../publish/index.html", import.meta.url), "utf8");
+  for (const pattern of ["/AIza[0-9A-Za-z_-]{20,}/g", "/gsk_[0-9A-Za-z]{20,}/g"]) {
+    assert.ok(client.includes(`.replace(${pattern}, "[redacted]")`), pattern);
+  }
+});

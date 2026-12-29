@@ -761,8 +761,37 @@ test("自己修復: 起動時に呼ばれる配線が残っている", () => {
 test("案内: 古い版が出たときの直し方が画面に書いてある", () => {
   assert.match(
     appHtml,
-    /ここが古い版のときは、アプリを一度終了して開き直す/,
+    /出ないときは、アプリを一度終了して開き直してください/,
     "版表示の隣に直し方が無い（気づいた場所で解決できない）",
   );
   assert.match(appHtml, /古いバージョンが表示されるとき/, "設定にも説明が無い");
+});
+
+test("配信が 5xx のときはキャッシュの本体を返し、キャッシュが無い場合と 404 はそのまま返す", async () => {
+  const open = async (status, cached) => {
+    const sw = loadServiceWorker({
+      fetchImpl: () => Object.assign(new FakeResponse({ ok: false, tag: "error" }), { status }),
+    });
+    if (cached) {
+      const cache = await sw.caches.open(CACHE_NAME);
+      await cache.put(SCOPE, new FakeResponse({ tag: "cached" }));
+    }
+    const { response } = await dispatchFetch(sw, new FakeRequest(`${ORIGIN}/`, { mode: "navigate" }));
+    return response.tag;
+  };
+  assert.equal(await open(503, true), "cached");
+  assert.equal(await open(503, false), "error");
+  assert.equal(await open(404, true), "error");
+});
+
+test("配信が 5xx でも、アプリ本体でないURLには本体を返さない", async () => {
+  const sw = loadServiceWorker({
+    fetchImpl: () => Object.assign(new FakeResponse({ ok: false, tag: "error" }), { status: 503 }),
+  });
+  const cache = await sw.caches.open(CACHE_NAME);
+  await cache.put(SCOPE, new FakeResponse({ tag: "cached" }));
+  const open = async (path) =>
+    (await dispatchFetch(sw, new FakeRequest(`${ORIGIN}/${path}`, { mode: "navigate" }))).response.tag;
+  assert.equal(await open("robots.txt"), "error");
+  assert.equal(await open("index.html"), "cached");
 });

@@ -548,7 +548,7 @@ test("unsupported methods and oversized input are rejected before D1 access", as
     body: { format: "gzip-base64", stateGz: "A".repeat(1_900_001) },
   });
   assert.equal(oversizedGzip.response.status, 413);
-  assert.equal(oversizedGzip.data.error, "compressed state too large");
+  assert.equal(oversizedGzip.data.error, "圧縮したデータが大きすぎます。");
   assert.equal(gzipDb.calls.length, 0);
 
   const invalidDb = new FakeD1();
@@ -579,7 +579,7 @@ test("a chunked PUT body is cancelled and rejected as soon as it exceeds 4MB", a
   });
   const response = await onRequest({ request, env: { DB: db } });
   assert.equal(response.status, 413);
-  assert.deepEqual(await response.json(), { error: "body too large" });
+  assert.deepEqual(await response.json(), { error: "送るデータが大きすぎます。" });
   assert.equal(cancelled, true);
   assert.equal(db.calls.length, 0);
 });
@@ -592,7 +592,7 @@ test("states above the word or deck count limits are rejected before D1 access",
     const db = new FakeD1();
     const result = await requestApi(db, { method: "PUT", body: { state } });
     assert.equal(result.response.status, 413);
-    assert.equal(result.data.error, "state too large");
+    assert.equal(result.data.error, "保存するデータが大きすぎます。");
     assert.equal(db.calls.length, 0);
   }
 });
@@ -759,7 +759,7 @@ test("旧同期の新規キー作成はIP単位で上限を掛け、既存キー
     headers: ip,
   });
   assert.equal(limited.response.status, 429);
-  assert.deepEqual(limited.data, { error: "rate limited", code: "rate-limited" });
+  assert.deepEqual(limited.data, { error: "短時間に操作が集中したため制限中です。しばらくしてからお試しください。", code: "rate-limited" });
   assert.equal(db.rows.has("ws_created_overflow"), false, "上限超過では行を作らないこと");
 
   // 既存キーへの書き込みは上限とは無関係に通る（既存利用者への影響なし）。

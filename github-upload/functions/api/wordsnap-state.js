@@ -79,6 +79,8 @@ const MAX_STORED_BASE64 = 1_900_000;
 // （＝未知フィールドを落とすダウングレード）でないかを確認する。最新版クライアントは
 // 追加の read/decompress 無しで通過するため、通常 PUT のコストは変わらない。
 const HIGHEST_LEARNING_VERSION = 1;
+// D1 無料枠の上限（500MB）の手前で新しい部屋だけを断り、既存の部屋の保存を続けられるようにする。
+const STORAGE_FULL_BYTES = 400 * 1024 * 1024;
 
 function json(body, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(body), {
@@ -160,7 +162,7 @@ async function gunzipBase64ToText(base64) {
       } catch {
         // 中断失敗は無視（例外で処理自体は打ち切られる）
       }
-      const error = new Error("inflated state too large");
+      const error = new Error("展開したデータが大きすぎます。");
       error.sizeExceeded = true;
       throw error;
     }
@@ -352,10 +354,20 @@ function v2NativeDefaultDisabled() {
 }
 
 function v2RateLimited() {
-  return json({ error: "rate limited", code: "rate-limited" }, 429);
+  return json({ error: "短時間に操作が集中したため制限中です。しばらくしてからお試しください。", code: "rate-limited" }, 429);
 }
 
-async function consumeV2RateLimit(db, request, operation) {
+function storageUnavailable() {
+  return json({ error: "サーバーの保存領域を使えません。時間をおいてお試しください。", code: "storage-unavailable" }, 500);
+}
+
+// 端末側は 507 を自動再送しない。
+function storageFull() {
+  return json({ error: "サーバーの保存領域がいっぱいのため、新しい同期を始められません。単語はこの端末に保存されています。", code: "storage-full" }, 507);
+}
+
+// usage を渡すと、書き込み結果の DB サイズから usage.full を返す（size_after が無い環境では通す）。
+async function consumeV2RateLimit(db, request, operation, usage) {
   const rule = V2_RATE_LIMITS[operation];
   const ip = rateLimitClientKey(request.headers.get("CF-Connecting-IP"));
   const rateLimitKey = `${operation}:${ip}`;
@@ -385,6 +397,7 @@ async function consumeV2RateLimit(db, request, operation) {
       )
       .bind(rateLimitKey, now, expiryCutoff, expiryCutoff, expiryCutoff, rule.limit)
       .run();
+    if (usage) usage.full = Number(result?.meta?.size_after) >= STORAGE_FULL_BYTES;
     // 窓が明けた行はもう上限判定に使われないが、IP単位のキーなので放置すると
     // 行が増え続ける（IPv6は端末側で無尽蔵に変えられるため、意図的に膨らませられる）。
     // 掃除するのは自分の窓が明けたときだけ＝IPごとに高々1窓に1回で、
@@ -409,7 +422,7 @@ async function consumeV2RateLimit(db, request, operation) {
 
 async function v2AuthFailure(db, request) {
   if (await consumeV2RateLimit(db, request, "v2-auth-fail")) return v2RateLimited();
-  return json({ error: "forbidden" }, 403);
+  return json({ error: "保存先を確認できませんでした。" }, 403);
 }
 
 function parseAuthKeyRing(raw) {
@@ -529,13 +542,13 @@ function randomStateKey() {
 async function parseCreateState(request) {
   const contentLength = Number(request.headers.get("content-length"));
   if (Number.isFinite(contentLength) && contentLength > MAX_RAW_BODY) {
-    return { response: json({ error: "body too large" }, 413) };
+    return { response: json({ error: "送るデータが大きすぎます。" }, 413) };
   }
   let raw = "";
   try {
     raw = await readBodyCapped(request, MAX_RAW_BODY);
   } catch (error) {
-    if (error && error.tooLarge) return { response: json({ error: "body too large" }, 413) };
+    if (error && error.tooLarge) return { response: json({ error: "送るデータが大きすぎます。" }, 413) };
     return { response: json({ error: "unreadable body" }, 400) };
   }
   let body;
@@ -554,13 +567,13 @@ async function parseCreateState(request) {
   let state;
   if (body.format === "gzip-base64" && typeof body.stateGz === "string") {
     if (body.stateGz.length > MAX_INCOMING_BASE64) {
-      return { response: json({ error: "compressed state too large" }, 413) };
+      return { response: json({ error: "圧縮したデータが大きすぎます。" }, 413) };
     }
     try {
       state = JSON.parse(await gunzipBase64ToText(body.stateGz));
     } catch (error) {
       if (error && error.sizeExceeded) {
-        return { response: json({ error: "inflated state too large" }, 413) };
+        return { response: json({ error: "展開したデータが大きすぎます。" }, 413) };
       }
       return { response: json({ error: "invalid compressed state" }, 400) };
     }
@@ -569,26 +582,26 @@ async function parseCreateState(request) {
   }
   if (!validStateShape(state)) return { response: json({ error: "invalid state" }, 422) };
   if (state.words.length > MAX_STATE_WORDS || state.decks.length > MAX_STATE_DECKS) {
-    return { response: json({ error: "state too large" }, 413) };
+    return { response: json({ error: "保存するデータが大きすぎます。" }, 413) };
   }
 
   // UTF-8 のバイト数は文字数以上になる。文字数で超えていれば、変換用のバッファを確保する前に断る。
   const stateJson = JSON.stringify(state);
   if (stateJson.length > MAX_INFLATED_JSON) {
-    return { response: json({ error: "state too large" }, 413) };
+    return { response: json({ error: "保存するデータが大きすぎます。" }, 413) };
   }
   const stateBytes = new TextEncoder().encode(stateJson);
   if (stateBytes.byteLength > MAX_INFLATED_JSON) {
-    return { response: json({ error: "state too large" }, 413) };
+    return { response: json({ error: "保存するデータが大きすぎます。" }, 413) };
   }
   const storedBase64 = await gzipBytesToBase64(stateBytes);
   if (storedBase64.length > MAX_STORED_BASE64) {
-    return { response: json({ error: "state too large" }, 413) };
+    return { response: json({ error: "保存するデータが大きすぎます。" }, 413) };
   }
   return { storedJson: JSON.stringify({ __gz: storedBase64 }) };
 }
 
-async function createV2Room(request, env, roomId, roomSecret, keyRing) {
+async function createV2Room(request, env, roomId, roomSecret, keyRing, usage) {
   if (env.SYNC_V2_ENABLED !== "1") return v2Unavailable();
   if (request.method !== "PUT") return methodNotAllowed();
 
@@ -600,6 +613,9 @@ async function createV2Room(request, env, roomId, roomSecret, keyRing) {
     const current = await readRow(env.DB, existing.state_key, false);
     return json({ ok: true, syncId: roomId, stateRev: current.rev });
   }
+
+  // 既にある部屋の確認（上）は、容量がいっぱいでも通す。
+  if (usage.full) return storageFull();
 
   const parsed = await parseCreateState(request);
   if (parsed.response) return parsed.response;
@@ -634,7 +650,7 @@ async function createV2Room(request, env, roomId, roomSecret, keyRing) {
       // stateKey衝突なら新しい代理キーで再試行する。rooms失敗時はD1 batchがstatesも戻す。
     }
   }
-  return json({ error: "storage unavailable" }, 500);
+  return storageUnavailable();
 }
 
 function stateKeyBindIndexes(sql) {
@@ -702,9 +718,12 @@ async function handleV2RoomRequest(context, url) {
     // 本来の利用者が429になる。
     return v2NativeDefaultDisabled();
   }
+  const usage = {};
+  // PUT 以外は作成できないので枠を使わない（他サイトの GET で訪問者の枠を使い切らせない）。
   if (
     url.searchParams.get("create") === "1"
-    && await consumeV2RateLimit(env.DB, request, "v2-create")
+    && request.method === "PUT"
+    && await consumeV2RateLimit(env.DB, request, "v2-create", usage)
   ) {
     return v2RateLimited();
   }
@@ -717,7 +736,7 @@ async function handleV2RoomRequest(context, url) {
 
   try {
     if (url.searchParams.get("create") === "1") {
-      return await createV2Room(request, env, roomId, roomSecret, keyRing);
+      return await createV2Room(request, env, roomId, roomSecret, keyRing, usage);
     }
     if (request.method !== "GET" && request.method !== "PUT") return methodNotAllowed();
 
@@ -740,13 +759,13 @@ async function handleV2RoomRequest(context, url) {
     forwardedUrl.searchParams.delete("op");
     forwardedUrl.searchParams.set("sync", roomId);
     const forwardedRequest = new Request(forwardedUrl, request);
-    return onRequest({
+    return await onRequest({
       ...context,
       request: forwardedRequest,
       env: { ...env, DB: bindStateKeyAlias(env.DB, roomId, room.state_key) },
     });
   } catch {
-    return json({ error: "storage unavailable" }, 500);
+    return storageUnavailable();
   }
 }
 
@@ -783,7 +802,7 @@ async function handleV2UpgradeRequest(context, url) {
   try {
     raw = await readBodyCapped(request, MAX_RAW_BODY);
   } catch (error) {
-    if (error && error.tooLarge) return json({ error: "body too large" }, 413);
+    if (error && error.tooLarge) return json({ error: "送るデータが大きすぎます。" }, 413);
     return json({ error: "unreadable body" }, 400);
   }
   let body;
@@ -829,17 +848,27 @@ async function handleV2UpgradeRequest(context, url) {
         keyRing,
       );
       if (raced) return raced;
-      return json({ error: "storage unavailable" }, 500);
+      return storageUnavailable();
     }
   } catch {
-    return json({ error: "storage unavailable" }, 500);
+    return storageUnavailable();
   }
 }
 
 export async function onRequest(context) {
+  try {
+    return await handleStateRequest(context);
+  } catch (error) {
+    // Cloudflare の HTML エラーではなく JSON を返す。state やキーはログに出さない。
+    console.error("同期の処理に失敗しました。", error?.message);
+    return storageUnavailable();
+  }
+}
+
+async function handleStateRequest(context) {
   const { request, env } = context;
   if (!env || !env.DB) {
-    return json({ error: "storage unavailable" }, 500);
+    return storageUnavailable();
   }
   const url = new URL(request.url);
   if (url.searchParams.has("room")) return handleV2RoomRequest(context, url);
@@ -899,13 +928,13 @@ export async function onRequest(context) {
     // Transfer-Encoding等で不明な場合も、下の実測長チェックが必ず働く。
     const contentLength = Number(request.headers.get("content-length"));
     if (Number.isFinite(contentLength) && contentLength > MAX_RAW_BODY) {
-      return json({ error: "body too large" }, 413);
+      return json({ error: "送るデータが大きすぎます。" }, 413);
     }
     let raw = "";
     try {
       raw = await readBodyCapped(request, MAX_RAW_BODY);
     } catch (error) {
-      if (error && error.tooLarge) return json({ error: "body too large" }, 413);
+      if (error && error.tooLarge) return json({ error: "送るデータが大きすぎます。" }, 413);
       return json({ error: "unreadable body" }, 400);
     }
     let body;
@@ -925,12 +954,12 @@ export async function onRequest(context) {
     let state;
     if (body.format === "gzip-base64" && typeof body.stateGz === "string") {
       if (body.stateGz.length > MAX_INCOMING_BASE64) {
-        return json({ error: "compressed state too large" }, 413);
+        return json({ error: "圧縮したデータが大きすぎます。" }, 413);
       }
       try {
         state = JSON.parse(await gunzipBase64ToText(body.stateGz));
       } catch (error) {
-        if (error && error.sizeExceeded) return json({ error: "inflated state too large" }, 413);
+        if (error && error.sizeExceeded) return json({ error: "展開したデータが大きすぎます。" }, 413);
         return json({ error: "invalid compressed state" }, 400);
       }
     } else {
@@ -941,7 +970,7 @@ export async function onRequest(context) {
       return json({ error: "invalid state" }, 422);
     }
     if (state.words.length > MAX_STATE_WORDS || state.decks.length > MAX_STATE_DECKS) {
-      return json({ error: "state too large" }, 413);
+      return json({ error: "保存するデータが大きすぎます。" }, 413);
     }
 
     // 有効なPUTであることを確認してから初めてD1へ触れる。不正JSON・巨大body・
@@ -992,11 +1021,11 @@ export async function onRequest(context) {
     // --- D1へは常に圧縮形式で保存する（プレーン受信でもここで圧縮する） ---
     // UTF-8 のバイト数は文字数以上になる。文字数で超えていれば、変換用のバッファを確保する前に断る。
     const stateJson = JSON.stringify(state);
-    if (stateJson.length > MAX_INFLATED_JSON) return json({ error: "state too large" }, 413);
+    if (stateJson.length > MAX_INFLATED_JSON) return json({ error: "保存するデータが大きすぎます。" }, 413);
     const stateBytes = new TextEncoder().encode(stateJson);
-    if (stateBytes.byteLength > MAX_INFLATED_JSON) return json({ error: "state too large" }, 413);
+    if (stateBytes.byteLength > MAX_INFLATED_JSON) return json({ error: "保存するデータが大きすぎます。" }, 413);
     const storedBase64 = await gzipBytesToBase64(stateBytes);
-    if (storedBase64.length > MAX_STORED_BASE64) return json({ error: "state too large" }, 413);
+    if (storedBase64.length > MAX_STORED_BASE64) return json({ error: "保存するデータが大きすぎます。" }, 413);
     const storedJson = JSON.stringify({ __gz: storedBase64 });
 
     const now = Date.now();
@@ -1015,7 +1044,9 @@ export async function onRequest(context) {
       if (!hasBase || baseRev === 0) {
         // 行を作る操作だけに上限を掛ける。既存の行への書き込みはこの分岐に入らないので、
         // 既存利用者（legacy・V2とも）の同期には影響しない。
-        if (await consumeV2RateLimit(db, request, "legacy-create")) return v2RateLimited();
+        const usage = {};
+        if (await consumeV2RateLimit(db, request, "legacy-create", usage)) return v2RateLimited();
+        if (usage.full) return storageFull();
         const row = await db
           .prepare(
             "INSERT OR IGNORE INTO states (key, state, rev, updatedAt) VALUES (?, ?, 1, ?) RETURNING rev, updatedAt",

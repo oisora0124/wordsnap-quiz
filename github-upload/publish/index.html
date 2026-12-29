@@ -2605,8 +2605,21 @@ html::view-transition {
   pointer-events: none; /* 通知の下にあるボタンを押せるようにする */
   bottom: calc(88px + env(safe-area-inset-bottom));
   border: 1px solid color-mix(in srgb, var(--success) 42%, var(--line));
-  background: var(--surface-raised);
+  background: linear-gradient(var(--surface-raised), var(--surface-raised)), var(--bg); /* 下の文字を透かさない */
   color: var(--ink);
+}
+
+/* ボタンのあるお知らせは押せるようにする */
+#updateNotice:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+#updateNoticeText {
+  flex: 1 1 100%;
 }
 
 .other-tab-notice {
@@ -7466,7 +7479,7 @@ accurate 正確な"
                 <li data-sync-identity-ui="v2-native" hidden><strong>引き継ぎコードを知っている人はデータを読み書きできます</strong>。コードはURLには含まれませんが、他人に教えたり公開の場に貼ったりしないでください。</li>
                 <li><strong>外部辞書への通信：</strong>候補の確認・編集中と保存後に、未判定のCEFR・品詞を補うため英単語だけをDatamuseへ送ります。「詳しく」で辞書情報を開いた際は英単語をDatamuse・dictionaryapi.dev（応答しないときは予備の freedictionaryapi.com・en.wiktionary.org）へ、語源は en.wiktionary.org へ英単語を送り、取得した英文の和訳をGoogle翻訳・MyMemoryへ送る場合があります。個人キー・成績・単語帳全体はこれらのサービスへ送りません。</li>
                 <li><strong>例文問題の外部通信：</strong>「出さない」では新しい例文を作るための通信はしません。「一部」「全部」または「例文で解く」で新規生成が必要な場合は、開始前の確認後に対象の単語と意味を辞書APIへ、APIキー設定時は選択したAIサービスへ直接送ります。APIキーはWordBankのサーバーへは送りません。</li>
-                <li><strong>古いバージョンが表示されるとき：</strong>アプリを一度終了して開き直してください（スマホならタスク一覧からスワイプで終了、ブラウザならタブを閉じて開き直す）。オフライン用に保存した古い本体が残っていると、通信が一瞬途切れた回にそれが表示されることがあります。開き直せば最新版に入れ替わり、古い保存分は自動で削除されます。単語データや学習の記録には影響しません。</li>
+                <li><strong>古いバージョンが表示されるとき：</strong>新しい版があると画面の下に「読み込み直す」が出ます。出ないときは、アプリを一度終了して開き直してください。単語データや学習の記録には影響しません。</li>
                 <li data-sync-identity-ui="legacy">全データを消すには「全データ削除」（この設定タブの「危険な操作」内）を実行してください。<strong>サーバー側の保存分もあわせて削除状態へ置き換えます。</strong>削除した単語の意味・成績・履歴は30日間「削除済み」として復元用に残ります。長期間オフラインだった別端末から削除語が復活するのを防ぐため、正規化した単語・単語帳ID・削除時刻だけの削除記録は最長90日保持します。これらの期限切れデータは、次にこの個人キーで保存・同期した際に削除されます。長期間まったくアクセスされないサーバー保存分を定期削除する機能は、現在はありません。</li>
                 <li data-sync-identity-ui="legacy">万一、個人キーが他人に知られてしまったら、「データの保存・引き継ぎ」→「旧方式（個人キー・個人リンク）の操作」の「新しい個人キーを発行」を押してください。単語と成績は引き継がれます。古いリンクを知っている人は、切り替え時点までのデータを引き続き見られます。</li>
                 <li data-sync-identity-ui="v2-native" hidden>全データを消すには「全データ削除」（この設定タブの「危険な操作」内）を実行してください。<strong>サーバー側の保存分もあわせて削除状態へ置き換えます。</strong>削除した単語の意味・成績・履歴は30日間「削除済み」として復元用に残ります。長期間オフラインだった別端末から削除語が復活するのを防ぐため、正規化した単語・単語帳ID・削除時刻だけの削除記録は最長90日保持します。これらの期限切れデータは、次にこの保存先で保存・同期した際に削除されます。長期間まったくアクセスされないサーバー保存分を定期削除する機能は、現在はありません。</li>
@@ -7583,9 +7596,9 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.0.178</span>
+        <span class="app-footer-version">バージョン 1.7.0</span>
         <span class="app-footer-note">
-          ここが古い版のときは、アプリを一度終了して開き直すと最新になります。
+          新しい版が出ると画面でお知らせします。出ないときは、アプリを一度終了して開き直してください。
         </span>
         <span class="app-footer-note">匿名の利用回数とエラー情報を送信しています（設定でOFFにできます）。</span>
       </footer>
@@ -7696,6 +7709,11 @@ accurate 正確な"
       </section>
     </div>
 
+    <div id="updateNotice" class="status save-notice" role="status" hidden>
+      <span id="updateNoticeText">新しい版があります。</span>
+      <button type="button" class="ghost mini" id="updateReloadButton">読み込み直す</button>
+      <button type="button" class="ghost mini" id="updateLaterButton">あとで</button>
+    </div>
     <p id="saveNotice" class="status save-notice" role="status" aria-live="polite" aria-atomic="true" hidden></p>
     <div id="otherTabNotice" class="status other-tab-notice" hidden>
       <p role="alert">このアプリを別のタブでも開いています。両方で操作すると、片方の変更が消えることがあります。使わないタブを閉じてください。</p>
@@ -7772,7 +7790,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.0.178";
+  const APP_REV = "1.7.0";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -7837,6 +7855,8 @@ const WordBankTelemetry = (() => {
         .replace(W_QUERY_PATTERN, "$1[redacted]")
         .replace(SECRET_PATTERN, "[redacted]")
         .replace(ACCOUNT_TOKEN_PATTERN, "[redacted]")
+        .replace(/AIza[0-9A-Za-z_-]{20,}/g, "[redacted]")
+        .replace(/gsk_[0-9A-Za-z]{20,}/g, "[redacted]")
         .replace(CHALLENGE_PATTERN, "$1[redacted]")
         .slice(0, maxLength);
     } catch {
@@ -19659,6 +19679,11 @@ function redactOwnSecretsForFeedback(value) {
   } catch {
     // 同上
   }
+  try {
+    own.push(getAiKey("gemini"), getAiKey("groq"));
+  } catch {
+    // 同上
+  }
   // 長いものから置換する（短い方が先に当たって部分置換になるのを避ける）
   for (const secret of own.filter((v) => typeof v === "string" && v.length >= 8)
     .sort((a, b) => b.length - a.length)) {
@@ -20318,6 +20343,8 @@ const syncState = {
   errored: false,
   lastSyncedAt: 0,
   lastPushStartedAt: 0,
+  // 507（サーバーの保存領域が満杯）を受けたときの { until, message }。until までは新しい部屋を自動で作らない。
+  storageFull: null,
   // 【送信キュー】ローカル変更の世代番号。保存（scheduleSyncPush）のたびに進める。
   // PUT送信中に進んだ世代＝そのPUTに乗らなかった変更は、送信完了後に必ず送り直す。
   dirtyGen: 0,
@@ -22642,6 +22669,11 @@ async function createV2Room() {
         setV2Status("短時間に操作が集中したため制限中です。1時間ほどおいて再試行してください（資格情報は保存済みです）。", "error");
         return;
       }
+      if (response.status === 507 && data?.error) {
+        syncState.storageFull = { until: Date.now() + 600000, message: data.error };
+        setV2Status(data.error, "error");
+        return;
+      }
       if (response.status >= 500) {
         setV2Status("サーバーで一時的な問題が起きました。資格情報は保存済みなので再試行できます。", "error");
         return;
@@ -24919,7 +24951,7 @@ async function connectWordsnapSync(options = {}) {
     }
     startSyncPolling();
     if (needsPush) {
-      await pushWordsnapState({ force: true });
+      await pushWordsnapState({ force: true, manual: !options.silent });
     } else {
       markSyncedThrough(dirtyGen, persistEditGen);
       setSyncStatus("✓ サーバーに保存済み（機種変更に備え、個人リンクまたはJSONを安全に保管してください）", "live");
@@ -25067,6 +25099,11 @@ async function pushWordsnapState(options = {}) {
   if (!identity.expectedSyncId || !syncServerAvailable()) return;
   if (!syncState.connected && !options.force) return;
   if (syncState.adoptInFlight) return; // 切り替え先を読み込む間は、前のキーのデータを送らない
+  // 満杯の直後は、サーバーにまだ無い部屋（rev 0）を自動では作りに行かない。手動の操作は通す。
+  if (!options.manual && !syncState.rev && Date.now() < (syncState.storageFull?.until || 0)) {
+    setSyncStatus(syncState.storageFull.message, "error");
+    return;
+  }
   // 別のタブが同期先を変えていたら、この端末の内容をそこへ送らない（設計書 §4.4 の 4）。
   if (typeof syncTargetChangedElsewhere === "function" && syncTargetChangedElsewhere()) return;
   if (syncState.pushing) {
@@ -25154,7 +25191,9 @@ async function pushWordsnapState(options = {}) {
       }
     }
     // サイズ超過（noRetry、サーバーの 413）はリトライしても解決しないため自動再送しない
-    retryNeeded = retryAttempt < 2 && !error.noRetry && error?.status !== 413;
+    // 507（サーバーの保存領域が満杯）も、すぐ送り直しても変わらない。
+    if (error?.status === 507) syncState.storageFull = { until: Date.now() + 600000, message: error.message };
+    retryNeeded = retryAttempt < 2 && !error.noRetry && error?.status !== 413 && error?.status !== 507;
     setSyncStatus(error.message || "同期保存に失敗しました。", "error");
   } finally {
     syncState.pushing = false;
@@ -25237,7 +25276,7 @@ async function pullWordsnapState(options = {}) {
     if (!options.silent && identityPending) {
       setSyncStatus("サーバーから読み込みましたが、この端末の変更はまだ送っていません。");
     } else if (needsPush) {
-      await pushWordsnapState({ force: true });
+      await pushWordsnapState({ force: true, manual: !options.silent });
     } else if (reconnected && !identityPending && syncState.dirtyGen > syncState.syncedGen &&
                !syncState.pushTimer && !syncState.retryTimer && !syncState.pushing) {
       // 取得失敗中に発火して送れなかった予約を、編集世代を進めずに立て直す。
@@ -25886,7 +25925,7 @@ async function issueNewSyncId() {
   try {
     // pushWordsnapState は例外を投げず、内部で状態表示まで行う。
     // 成否は connected で判断する（成功時にだけ true が立つ）。
-    await pushWordsnapState({ force: true });
+    await pushWordsnapState({ force: true, manual: true });
     if (syncState.connected) {
       confusionIdentityPending = false; // 端末のデータを新しいキーの持ち物として保存できた
       startSyncPolling();
@@ -26255,6 +26294,10 @@ function startSyncWithEstablishedIdentity({ keyGenerationFailed, identityDecisio
     );
     return;
   }
+  if (syncState.storageFull) {
+    setSyncStatus(syncState.storageFull.message, "error");
+    return;
+  }
   setSyncStatus("サーバー保存の準備中です…");
 }
 
@@ -26317,6 +26360,11 @@ async function issueV2NativeCredential() {
     // codeまで見て、一般の403処理より先に確定させる。
     if (response.status === 403 && data?.code === "native-default-disabled") return false;
 
+    if (response.status === 507) {
+      syncState.storageFull = { until: Date.now() + 600000, message: data?.error || "サーバーの保存領域がいっぱいのため、新しい同期を始められません。単語はこの端末に保存されています。" };
+      return false;
+    }
+
     if (response.status === 200 && validSyncPutResponse(data, credential.roomId)) {
       // 複数タブ対策: 応答待ちの間に別タブがidentityを確定しているかもしれない。
       // active化の直前にrawキーを読み直し、後出しで上書きしない。
@@ -26370,7 +26418,9 @@ async function bootstrapNewUserIdentity({ foreignSyncId, identityDecisionDeferre
         // V2が有効でも読み込む（起動時と同じ）。無いと旧方式から移行した端末で接続が始まらない。
         syncState.id = settledLegacyId;
       } else if (!getActiveV2Credential()) {
-        keyGenerationFailed = !establishLegacyIdentity();
+        // 満杯なら従来方式の部屋を代わりに作らず、時間をおいた後の保存でやり直す。
+        if (Date.now() < (syncState.storageFull?.until || 0)) awaitingFirstWord = true;
+        else keyGenerationFailed = !establishLegacyIdentity();
       }
     }
   } catch {
@@ -26405,6 +26455,7 @@ function startSyncForFirstWord() {
     firstWordTimer = window.setTimeout(startSyncForFirstWord, 2000);
     return;
   }
+  if (!syncState.connected && Date.now() < (syncState.storageFull?.until || 0)) return;
   awaitingFirstWord = false;
   if (syncState.connected) {
     // 手動の作成・合流を待つ間に保存した分を送る。
@@ -27001,6 +27052,7 @@ function applyUndoCredential(credential) {
   if (credential) writeV2Credential(credential);
   else localStorage.removeItem(SYNC_V2_CREDENTIAL_KEY);
   syncState.rev = 0;
+  syncState.storageFull = null; // 戻り先は既にある部屋。rev 0 を「まだ無い部屋」と取り違えて送信を止めない
   syncState.connected = Boolean(syncRequestRoute().expectedSyncId);
 }
 
@@ -27068,6 +27120,7 @@ async function performUndoOnce() {
     // 同じ部屋のまま古い内容へ戻すので、そのまま送ると部屋を上書きする。rev=0 にして合流させる。
     bumpSyncRequestGen();
     syncState.rev = 0;
+    syncState.storageFull = null;
   }
   appState = restored;
   // 丸ごと入れ替える操作なので、履歴から作る派生キャッシュ（適応SRSの係数・今日の問数）も捨てる
@@ -33908,10 +33961,13 @@ async function fetchContextFromDictionary(word) {
   // 辞書の応答には品詞が入っている。例文を取りに来たついでに拾えば、
   // 品詞を別途Datamuseへ問い合わせずに済み、その語の出題根拠が早く揃う。
   if (!word?.pos) {
-    const firstPos = String(rec.meanings?.[0]?.partOfSpeech || "").toLowerCase();
-    const tag = { noun: "n", verb: "v", adjective: "adj", adverb: "adv" }[firstPos] || null;
+    // 1つだけ残すと、名詞・動詞の両方で使える語を片方扱いして正解が2つの4択になりうる。
+    const tagOf = { noun: "n", verb: "v", adjective: "adj", adverb: "adv" };
+    const tags = [...new Set((rec.meanings || [])
+      .map((meaning) => tagOf[String(meaning?.partOfSpeech || "").toLowerCase()])
+      .filter(Boolean))];
     const live = appState.words.find((item) => item.id === word?.id);
-    if (tag && live) live.pos = { tag };
+    if (tags.length && live) live.pos = { tag: tags[0], tags };
   }
   const matched = [];
   const others = [];
@@ -37716,7 +37772,8 @@ async function resolveCefrBadges(container) {
     if (lookups >= CEFR_BADGE_LOOKUP_LIMIT) break;
     lookups += 1;
     const result = await resolveCefrOnce(term);
-    if (result && badge.isConnected) updateCefrBadge(badge, result);
+    // 応答を待つ間に綴りが直されたら、古い綴りの結果は使わない。
+    if (result && badge.isConnected && badge.dataset.cefrTerm === window.Cefr.key(term)) updateCefrBadge(badge, result);
   }
 }
 
@@ -39260,7 +39317,8 @@ elements.candidateList.addEventListener("input", (event) => {
       // 候補が1500件あると、この差がそのまま外部APIへの負荷になる。
       if (!known) {
         resolveCefrOnce(term).then(
-          (result) => result && badge.isConnected && updateCefrBadge(badge, result),
+          (result) => result && badge.isConnected && badge.dataset.cefrTerm === window.Cefr.key(term)
+            && updateCefrBadge(badge, result),
         );
       }
     }
@@ -41757,17 +41815,81 @@ async function purgeStaleAppCaches() {
   }
 }
 
+// Service Worker が入れ替わっても、このページが既に新しい版のことがある（HTMLは network-first）。
+// キャッシュに入った本体の版が、表示中の版より新しいときだけ知らせる。自動では再読み込みしない。
+async function showUpdateNoticeIfStale() {
+  try {
+    const notice = document.getElementById("updateNotice");
+    const shown = document.querySelector(".app-footer-version")?.textContent.match(/(\d+)\.(\d+)\.(\d+)/);
+    if (!notice || !shown) return;
+    for (const key of await caches.keys()) {
+      if (!key.startsWith("wordsnap-")) continue;
+      const response = await caches.match("./", { cacheName: key });
+      const cached = (await response?.text())?.match(/const APP_REV = "(\d+)\.(\d+)\.(\d+)"/);
+      if (!cached) continue;
+      const diff = [1, 2, 3].map((i) => cached[i] - shown[i]).find(Boolean);
+      if (diff > 0) notice.hidden = false;
+    }
+  } catch {
+    // お知らせは補助。出せなくても開き直せば最新になる
+  }
+}
+
+// 押されたときだけ再読み込みする。学習記録は操作のたびに端末へ保存済みで、未送信分は次の起動で送られる。
+function initUpdateNotice() {
+  const notice = document.getElementById("updateNotice");
+  const text = document.getElementById("updateNoticeText");
+  const reload = document.getElementById("updateReloadButton");
+  if (!notice || !text || !reload) return;
+  reload.addEventListener("click", () => {
+    // 切り替え中に読み込み直すと、新しい同期先に前のキーの単語が混ざる。
+    if (syncState.adoptInFlight) {
+      text.textContent = "切り替えの途中です。少し待ってから押してください。";
+      return;
+    }
+    if (document.getElementById("runtimeStorageWarning")?.hidden === false) {
+      text.textContent = "端末に保存できていないため、読み込み直せません。先に「JSONを書き出す」で控えてください。";
+      return;
+    }
+    if ((Number(syncState.persistInFlight) || 0) > 0) {
+      text.textContent = "保存の途中です。少し待ってから押してください。";
+      return;
+    }
+    // 取り込み候補・入力中の文章・調整中の画像は保存されないので、一度確かめる。
+    const typing = candidates.length > 0 || Boolean(editorImg)
+      || [...document.querySelectorAll("textarea")].some((field) => field.value.trim());
+    if (typing && !armDangerButton(reload, "もう一度押すと読み込み")) {
+      text.textContent = "入力中の内容は消えます。よければ、もう一度押してください。";
+      return;
+    }
+    window.location.reload();
+  });
+  document.getElementById("updateLaterButton")?.addEventListener("click", () => {
+    notice.hidden = true;
+    disarmDangerButton(reload);
+  });
+}
+
 // https か localhost のときだけ。file:// や LAN の http（〜.local:8787等）では黙ってスキップする。
 function initServiceWorker() {
   try {
     if (!("serviceWorker" in navigator)) return;
     const isLocalhost = ["localhost", "127.0.0.1"].includes(window.location.hostname);
     if (window.location.protocol !== "https:" && !isLocalhost) return;
+    initUpdateNotice();
+    navigator.serviceWorker.addEventListener("controllerchange", () => void showUpdateNoticeIfStale());
     navigator.serviceWorker.register("wordsnap-sw.js").catch(() => {
       // 登録に失敗してもアプリ本体はそのまま動く
     });
     // 登録と並行して、いまの版と違うアプリキャッシュを片付ける（下の関数の説明を参照）
     void purgeStaleAppCaches();
+    // 開いたままのアプリは更新を調べないので、画面に戻ったときに調べる（通信は1時間に1回まで）。
+    let checkedAt = Date.now();
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden || Date.now() - checkedAt < 3600000) return;
+      checkedAt = Date.now();
+      navigator.serviceWorker.getRegistration().then((registration) => registration?.update()).catch(() => {});
+    });
   } catch {
     // Service Worker は任意機能。ここで落ちても初期化を止めない
   }

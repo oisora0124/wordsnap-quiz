@@ -123,6 +123,9 @@ function redactSecrets(value) {
     })
     .replace(BEARER_PATTERN, "$1[redacted]")
     .replace(SECRET_PATTERN, "[redacted]")
+    // Gemini と Groq の API キー
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, "[redacted]")
+    .replace(/gsk_[0-9A-Za-z]{20,}/g, "[redacted]")
     .replace(ACCOUNT_TOKEN_PATTERN, "[redacted]")
     .replace(PADDED_BASE64_PATTERN, "[redacted]")
     .replace(HEX_PATTERN, "[redacted]")
