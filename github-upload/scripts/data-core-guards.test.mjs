@@ -2192,6 +2192,7 @@ test("品詞の問い合わせ: HTTP エラー（429・5xx・404）は一時的�
       setTimeout,
       clearTimeout,
       builtinPosTags: () => [],
+      BUILTIN_POS_NONE: new Set(),
       fetch: async () => ({ ok: status >= 200 && status < 300, status, json: async () => body }),
     };
     new Script(`${"async " + extractFunction("resolvePos")}\nglobalThis.__r = resolvePos;`, { filename: "pos.js" }).runInNewContext(sandbox);
