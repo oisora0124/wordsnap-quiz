@@ -80,6 +80,7 @@ function parseSandbox(words = []) {
     extractConst("TERM_POS_PAREN"),
     `const appState = { words: ${JSON.stringify(words)}, trash: [] };`,
     extractFunction("normalizeTerm"),
+    extractFunction("normalizeMeaning"),
     extractFunction("stripNoise"),
     extractFunction("cleanTermText"),
     extractFunction("firstMeaning"),
@@ -194,6 +195,7 @@ function saveSandbox({ persisted }) {
   const body = extractHandlerBody('elements.saveParsedButton.addEventListener("click", async () => {');
   const pieces = [
     extractFunction("normalizeTerm"),
+    extractFunction("normalizeMeaning"),
     extractFunction("validPair"),
     "let __idSeq = 0; function createId() { return `w${++__idSeq}`; }",
     "function emptyEnrich() { return {}; }",

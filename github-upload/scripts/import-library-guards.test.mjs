@@ -83,6 +83,7 @@ function parseSandbox(words = []) {
     extractConst("TERM_POS_PAREN"),
     `const appState = { words: ${JSON.stringify(words)}, trash: [] };`,
     extractFunction("normalizeTerm"),
+    extractFunction("normalizeMeaning"),
     extractFunction("stripNoise"),
     extractFunction("cleanTermText"),
     extractFunction("firstMeaning"),
@@ -241,6 +242,7 @@ function saveSandbox() {
   const body = extractHandlerBody('elements.saveParsedButton.addEventListener("click", async () => {');
   const pieces = [
     extractFunction("normalizeTerm"),
+    extractFunction("normalizeMeaning"),
     extractFunction("validPair"),
     "let __idSeq = 0; function createId() { return `w${++__idSeq}`; }",
     "function emptyEnrich() { return {}; }",
@@ -328,6 +330,7 @@ function shareSandbox({ persisted, during = "" }) {
   const body = extractHandlerBody('elements.importDeckShareInput?.addEventListener("change", async () => {');
   const pieces = [
     extractFunction("normalizeTerm"),
+    extractFunction("normalizeMeaning"),
     extractFunction("validPair"),
     "const DECK_SHARE_MAX_FILE_BYTES = 1e9; const DECK_SHARE_MAX_WORDS = 1e6;",
     "let __idSeq = 0; function createId() { return `id${++__idSeq}`; }",
@@ -419,6 +422,7 @@ function jsonImportSandbox(activeRoomId = "") {
     extractConst("DAY_MS"),
     extractConst("TRASH_TTL_MS"),
     extractFunction("normalizeTerm"),
+    extractFunction("normalizeMeaning"),
     extractFunction("trashKeyForWord"),
     extractFunction("sanitizeTrashPurges"),
     extractFunction("mergeTrashPurges"),
