@@ -202,6 +202,9 @@ function readJsonArg(arg) {
 
 function cmdDecide(arg) {
   const t = readJsonArg(arg);
+  // 書き間違いは「高リスクでない」扱いになって審査が外れるので、ここで止める
+  if (!["high", "medium", "low"].includes(norm(t.risk, DEFAULT_RISK))) throw new Error(`risk は high / medium / low のどれか: ${t.risk}`);
+  if (t.avoid_models != null && !Array.isArray(t.avoid_models)) throw new Error("avoid_models は配列で指定する");
   const { mode, why } = decideMode(t);
   const models = routeModels(mode, t);
   const taskId = t.task_id || genId();

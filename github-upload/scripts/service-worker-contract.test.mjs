@@ -44,8 +44,9 @@ const CACHE_NAME = source
 // 忠実に再現し、それ以外は持たせない（持たせると使えてしまい、実物との差が隠れる）。
 
 class FakeResponse {
-  constructor({ ok = true, url = "", tag = "" } = {}) {
+  constructor({ ok = true, url = "", tag = "", type = "" } = {}) {
     this.ok = ok;
+    this.headers = new Map([["content-type", type]]);
     this.url = url;
     this.tag = tag;
     // 実物の Response は body を一度しか読めない。Cache へ保存すると消費される。
@@ -498,6 +499,18 @@ test("取得に失敗した静的アセット（404等）はキャッシュし�
 });
 
 // ---- install / activate の契約 ----
+
+test("静的アセットの代わりに返った HTML はキャッシュしない", async () => {
+  const sw = loadServiceWorker({
+    fetchImpl: async (_req, url) => new FakeResponse({ url, tag: "html", type: "text/html; charset=utf-8" }),
+  });
+  const request = new FakeRequest(`${ORIGIN}/assets/tesseract/7.0.0/worker.min.js`);
+  const { response } = await dispatchFetch(sw, request);
+  assert.equal(response.tag, "html");
+  await dispatchFetch(sw, request);
+  assert.deepEqual(sw.caches.allPutKeys(), []);
+  assert.equal(sw.calls.fetches.length, 2);
+});
 
 test("install: 本体の取得に失敗したら install も失敗する（v6の回帰防止）", async () => {
   const sw = loadServiceWorker({

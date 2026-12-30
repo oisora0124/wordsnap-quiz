@@ -445,3 +445,16 @@ test("名言バナー: 本文と名前は省略記号で切らず、全文を折
   assert.match(figure, /flex-wrap:\s*wrap/, "名前が横に入らないときは次の行へ送る");
   assert.match(figure, /max-width:\s*100%/, "親幅は超えない（横スクロールを出さない）");
 });
+
+test("セッションの開始と定着度順の並べ替えは、全単語の総当たりをしない", () => {
+  const sandbox = {};
+  new Script([
+    "const appState = { words: [{ id: 'a' }, { id: 'b' }] };",
+    "appState.words.find = appState.words.some = () => { throw new Error('総当たり'); };",
+    "const reviewPriority = () => 0;",
+    extractFunction("orderIdsByPriority"),
+    "globalThis.ids = orderIdsByPriority(['b', 'gone', 'a']).join();",
+  ].join("\n")).runInNewContext(sandbox);
+  assert.equal(sandbox.ids, "a,b");
+  assert.doesNotMatch(extractFunction("startReview"), /appState\.words\.(some|find)\(/);
+});

@@ -11,7 +11,7 @@
 - 静的サイト: `publish/`（アプリ本体は `publish/index.html` の単一ファイル）
 - 保存API（**稼働中**）: `functions/api/wordsnap-state.js`
   — Cloudflare Pages Functions + D1。`rev` による原子的CAS、gzip+base64圧縮、差分同期に対応。
-- D1スキーマ: `migrations/0001_initial.sql` 〜 `0007_telemetry_created_at.sql`
+- D1スキーマ: `migrations/0001_initial.sql` 〜 `0008_accounts.sql`
   （`schema.sql` は最初の1枚と同じもの。**これだけでは足りない** — 下記「D1の初期構築」参照）
 
 契約は `GET`/`PUT /api/wordsnap-state?sync=KEY`、`baseRev`/`stateRev` による楽観的排他、
@@ -20,15 +20,15 @@
 
 ## 編集時の注意
 
-アプリ本体は `publish/index.html` を編集し、次のコマンドでリポジトリ直下の
-`index.html` へ同期させる（2ファイルは同一内容を保つ）。
+アプリ本体は `publish/index.html` を編集し、次のコマンドで `publish/_headers` のCSPハッシュと
+Service Worker の版を揃える。
 
 ```
 cd github-upload
 npm run sync:html
 ```
 
-コマンドはコピー後に内容一致も確認する。公開前の `npm test` でも不一致を拒否する。
+揃っていないと、公開前の `npm test` が落ちる。
 
 ## バージョンを進める
 
@@ -47,14 +47,14 @@ npm run sync:html
 
 ## 公開前チェック
 
-Node.js 18以降で、外部パッケージを追加せずに公開物の整合性を確認できます。
+Node.js 24（CIと同じ版）で、外部パッケージを追加せずに公開物の整合性を確認できます。
 
 ```bash
 cd github-upload
 npm test
 ```
 
-この検査は、ルート版と公開版の一致、manifestとアイコン、Service Workerの参照、
+この検査は、manifestとアイコン、Service Workerの参照、
 単一HTML保存処理、`_headers`の個人キー漏えい防止、D1スキーマとAPIの基本契約、
 秘密情報の誤混入を確認します。
 
@@ -105,6 +105,7 @@ done
 | `0005_rate_limits.sql` | `rate_limits` | 上限判定が例外になり、API が落ちる |
 | `0006_telemetry.sql` | `telemetry` | 障害の記録が残らない |
 | `0007_telemetry_created_at.sql` | `telemetry.created_at` の索引 | 保持期限の掃除が全表走査になる |
+| `0008_accounts.sql` | `accounts` / `passkeys` / `account_rooms` / `auth_challenges` | パスキーでの復旧（`/api/account`）が動かない |
 
 **`schema.sql` だけを適用しても足りません。** これは `0001` と同じ内容で、
 `states` しか作られません。以前この記述だけがあったため、手順どおりに
@@ -113,6 +114,25 @@ done
 すべて `CREATE TABLE IF NOT EXISTS` なので、既存環境へ再適用してもデータは消えません。
 `npm test` の `scripts/schema-drift.test.mjs` が、Functions の使うテーブル・列が
 `migrations/` に揃っていることを検査します（[docs/schema-drift.md](docs/schema-drift.md)）。
+
+### 同期V2の設定（必須）
+
+D1 のほかに、Pages の環境変数／シークレットを3つ設定します。無いと新方式の保存先を作れず、
+新規利用者は旧方式（URLに個人キーが載る）になります。
+
+| 変数 | 値 |
+| --- | --- |
+| `SYNC_V2_ENABLED` | `1` |
+| `SYNC_V2_NATIVE_DEFAULT` | `1`（新規利用者を新方式で始める） |
+| `SYNC_AUTH_SECRETS` | `[{"kid":"k1","secret":"<32バイト以上の乱数>"}]` |
+
+```bash
+npx wrangler pages secret put SYNC_AUTH_SECRETS --project-name wordbank
+```
+
+**`SYNC_AUTH_SECRETS` は必ず別の安全な場所に控えてください。** 部屋の認証に使う鍵なので、
+失って作り直すと既存の利用者が認証できなくなります。鍵を替えるときは新しい鍵を配列の先頭に足し、
+古い鍵は残します。
 
 GitHubの `main` をCloudflare Pagesへ接続している現在の運用では、変更をpushすると
 `publish/` と `functions/` がデプロイ対象になります。push前に必ず `npm test` を実行します。

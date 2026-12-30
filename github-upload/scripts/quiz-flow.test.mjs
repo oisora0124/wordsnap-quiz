@@ -341,3 +341,7 @@ test("学習の記録を開いたまま復習を始めたら、記録を閉じ�
   run(["startReview"], context);
   assert.throws(() => context.startReview(["a"]), /閉じた/);
 });
+
+test("解答後の案内は、守れない問数を約束しない", () => {
+  assert.doesNotMatch(html, /問後にもう一度(出し|確認し)ます/);
+});

@@ -1,4 +1,4 @@
-import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inlineScriptHashes, scanScriptElements } from "./csp-hashes.mjs";
@@ -6,7 +6,6 @@ import { inlineScriptHashes, scanScriptElements } from "./csp-hashes.mjs";
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const projectDir = resolve(scriptDir, "..");
 const sourcePath = resolve(projectDir, "publish", "index.html");
-const targetPath = resolve(projectDir, "..", "index.html");
 const headersPath = resolve(projectDir, "publish", "_headers");
 
 // ---- ハッシュ型CSP: インライン<script>のSHA-256を _headers の script-src に反映する ----
@@ -100,10 +99,6 @@ function assertHeadersIntact(text, label) {
   }
 }
 
-// HTMLのコピーより先に _headers を確定させる。
-// 逆順だと、CSPの計算や検証で落ちたときに「ルートHTMLだけ新しく、_headers は古い」
-// 中途半端な状態が残る。その状態をコミットすると、新しいscriptが
-// 古いハッシュとしかCSPに載っておらず、本番でブロックされる。
 const html = readFileSync(sourcePath, "utf8");
 const { inline, external } = scanScriptElements(html);
 if (inline.length === 0) {
@@ -137,12 +132,5 @@ if (!swAfter.includes(`const APP_REV = "${appVersion}";`)) {
 }
 if (swAfter !== swBefore) writeFileSync(swPath, swAfter);
 
-copyFileSync(sourcePath, targetPath);
-if (readFileSync(sourcePath, "utf8") !== readFileSync(targetPath, "utf8")) {
-  throw new Error("公開用HTMLとルートHTMLの同期に失敗しました。");
-}
-
 const externalNote = external > 0 ? `、外部script ${external}件` : "";
-console.log(
-  `publish/index.html をルート index.html へ同期しました（CSPハッシュ ${hashes.length}件${externalNote}）。`,
-);
+console.log(`_headers のCSPハッシュと Service Worker の版を更新しました（CSPハッシュ ${hashes.length}件${externalNote}）。`);

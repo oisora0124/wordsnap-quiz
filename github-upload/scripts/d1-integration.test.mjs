@@ -15,6 +15,7 @@
 //
 // ここが守るのは **SQLとスキーマの正しさ** まで。
 // ネットワーク遅延・30秒上限・同時実行の直列化は実D1でしか出ない。
+import { timingSafeEqual } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createTestDatabase, tableNames, indexNames, migrationFiles } from "./sqlite-d1.mjs";
@@ -283,27 +284,37 @@ test("同期: 楽観的排他（baseRev 不一致で409）が実DBで効く", as
   }
 });
 
-test("同期: 履歴（state_revisions）が実DBへ積まれ、保持制約が効く", async () => {
-  const db = createTestDatabase();
-  const key = "testkeyhistory001";
-  try {
-    for (let i = 0; i < 8; i += 1) {
-      const res = await stateRequest({
-        request: new Request(`${ORIGIN}/api/wordsnap-state?sync=${key}&force=1`, {
-          method: "PUT",
-          headers: { "content-type": "application/json", "CF-Connecting-IP": "203.0.113.10" },
-          body: JSON.stringify({ state: { words: [{ id: `w${i}`, term: `t${i}`, meaning: `m${i}` }], decks: [] } }),
-        }),
-        env: { DB: db },
-      });
-      assert.equal(res.status, 200, `${i + 1}回目のPUTが失敗`);
+test("同期: 履歴は旧方式のキーでも V2 の部屋でも直近5件だけが残る", async () => {
+  const v2 = {
+    SYNC_V2_ENABLED: "1",
+    SYNC_AUTH_SECRETS: JSON.stringify([{ kid: "k1", secret: "x".repeat(48) }]),
+  };
+  const roomId = `wr_${"c".repeat(32)}`;
+  // Workers だけにある関数は Node で補う
+  crypto.subtle.timingSafeEqual ??= (left, right) => timingSafeEqual(Buffer.from(left), Buffer.from(right));
+  for (const target of [
+    { query: "sync=testkeyhistory001", env: {}, headers: {} },
+    { query: `room=${roomId}`, env: v2, headers: { "x-room-key": `wk_${"d".repeat(60)}` } },
+  ]) {
+    const db = createTestDatabase();
+    try {
+      for (let i = 0; i < 8; i += 1) {
+        const create = i === 0 && target.env === v2 ? "&create=1" : "";
+        const res = await stateRequest({
+          request: new Request(`${ORIGIN}/api/wordsnap-state?${target.query}&force=1${create}`, {
+            method: "PUT",
+            headers: { "content-type": "application/json", "CF-Connecting-IP": "203.0.113.10", ...target.headers },
+            body: JSON.stringify({ learningSchemaVersion: 1, state: { words: [{ id: `w${i}`, term: `t${i}`, meaning: `m${i}` }], decks: [], trashPurges: {}, deckDeletions: {}, learningSchemaVersion: 1 } }),
+          }),
+          env: { DB: db, ...target.env },
+        });
+        assert.equal(res.status, 200, `${target.query}: ${i + 1}回目のPUTが失敗 ${await res.text()}`);
+      }
+      const rows = (await db.prepare("SELECT rev FROM state_revisions ORDER BY rev").bind().all()).results;
+      assert.deepEqual(rows.map((row) => row.rev), [4, 5, 6, 7, 8], target.query);
+    } finally {
+      db.close();
     }
-    const rows = (await db.prepare("SELECT rev FROM state_revisions WHERE key = ? ORDER BY rev").bind(key).all()).results;
-    assert.ok(rows.length > 0, "履歴が1件も積まれていない");
-    // 上位5件＋日次の保持制約により、8回書いても全部は残らない
-    assert.ok(rows.length <= 8, `履歴が想定より多い: ${rows.length}`);
-  } finally {
-    db.close();
   }
 });
 

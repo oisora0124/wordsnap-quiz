@@ -8,7 +8,7 @@
 - [ ] 既存の localStorage キー・JSON形式・`?w=`リンク・D1プレーン行を壊していないか
 - [ ] 空/古い/不正な状態で正常な最新状態を上書きする経路が増えていないか
 - [ ] 破壊的操作に2段階確認とチェックポイントがあるか
-- [ ] root/publish 一致が壊れていないか（`npm run sync:html` / `check-release`）
+- [ ] CSP ハッシュと Service Worker の版が揃っているか（`npm run sync:html` / `check-release`）
 - [ ] 秘密がHTML・ログ・fixture・URLクエリに混入していないか
 
 ## 例文（空所補充）

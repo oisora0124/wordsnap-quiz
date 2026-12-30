@@ -111,6 +111,7 @@ function buildSandbox() {
     extractFunction("personalAccuracyFactor"),
     extractFunction("adaptiveSrsMultiplier"),
     extractFunction("srsIntervalMs"),
+    extractFunction("srsDueAt"),
     // 学習結果の適用。フラッシュカードの自己申告(low/mid/high)の分岐を実コードで検査する。
     `const SLOW_ANSWER_MS = ${html.match(/const SLOW_ANSWER_MS = (\d+);/)[1]};`,
     `const FAST_ANSWER_MS = ${html.match(/const FAST_ANSWER_MS = (\d+);/)[1]};`,
@@ -122,7 +123,7 @@ function buildSandbox() {
     extractFunction("applyLearningResult"),
     // 取り込み経路。サンプル単語集が実際に1行=1候補として読めることを確かめるために使う。
     extractFunction("normalizeTerm"),
-    `const JP_CHAR = ${html.match(/const JP_CHAR = (\/.+\/);/)[1]};`,
+    `const JP_CHAR = ${html.match(/const JP_CHAR = (\/.+\/u?);/)[1]};`,
     `const POS_HEAD = ${html.match(/const POS_HEAD = (\/.+\/);/)[1]};`,
     `const IPA_CHARS = ${html.match(/const IPA_CHARS = (\/.+\/);/)[1]};`,
     `const SENTENCE_END_CHARS = ${html.match(/const SENTENCE_END_CHARS = (\/.+\/);/)[1]};`,
@@ -489,7 +490,7 @@ function buildLearningSandbox(random = 0.5) {
     extractFunction("eligibleSrsWords"),
     extractFunction("availableQuizWords"),
     "globalThis.__l = { appState, applyLearningResult, eligibleReviewWords, eligibleSrsWords," +
-      " availableQuizWords, setAdaptive: (v) => { __adaptive = v; } };",
+      " availableQuizWords, srsDueAt, setAdaptive: (v) => { __adaptive = v; } };",
   ];
   const sandbox = { random };
   new Script(pieces.join("\n\n"), { filename: "adaptive-learning-check.js" }).runInNewContext(sandbox);
@@ -605,7 +606,7 @@ test("flashcard promotion is provisional and its next due meaning-choice verifie
   const firstDueAt = promoted.learning.nextReviewAt;
   assert.equal(promoted.learning.status, "review");
   assert.equal(promoted.learning.correctStreak, 1);
-  assert.equal(firstDueAt, NOW + 86_400_000);
+  assert.equal(firstDueAt, L.srsDueAt(NOW, 86_400_000));
 
   L.applyLearningResult(promoted, true, false, NOW + 1000, {
     responseMs: 1000,
@@ -641,7 +642,7 @@ test("flashcard promotion is provisional and its next due meaning-choice verifie
   });
   assert.equal(demoted.learning.status, "review");
   assert.equal(demoted.learning.srsStage, 3);
-  assert.equal(demoted.learning.nextReviewAt, NOW + 2000 + 86_400_000);
+  assert.equal(demoted.learning.nextReviewAt, L.srsDueAt(NOW + 2000, 86_400_000));
   assert.equal(demoted.learning.correctStreak, 0);
   assert.equal(Object.hasOwn(demoted.learning, "masteryVerify"), false,
     "a wrong verification must clear provisional mastery while using the existing wrong path");
@@ -712,10 +713,11 @@ test("adaptive SRS ON/OFF: only nextReviewAt scales; status/stage/streak are ide
     }
     if (advances) {
       // 前進シナリオだけ、期日がちょうど倍率分だけ伸びる（jitterは0.5固定=1.0）
-      const offDelta = off.nextReviewAt - NOW;
-      const onDelta = on.nextReviewAt - NOW;
-      assert.ok(offDelta > 0, `${label}: legacy must schedule a future review`);
-      assert.equal(onDelta, Math.round(offDelta * MULT), `${label}: adaptive must scale interval by the multiplier`);
+      // 期限は朝4時にそろうので、丸める前の間隔（段階の日数）で倍率を確かめる。
+      const interval = [0, 1, 3, 7, 14, 30, 60, 120][off.srsStage] * 86_400_000;
+      assert.ok(off.nextReviewAt > NOW, `${label}: legacy must schedule a future review`);
+      assert.equal(off.nextReviewAt, L.srsDueAt(NOW, interval), `${label}: legacy interval`);
+      assert.equal(on.nextReviewAt, L.srsDueAt(NOW, Math.round(interval * MULT)), `${label}: adaptive must scale interval by the multiplier`);
     } else {
       assert.equal(on.nextReviewAt, off.nextReviewAt, `${label}: non-advance paths must not scale`);
     }
@@ -1221,7 +1223,7 @@ test("バックフィルは単語帳の全語を埋め切る（表示中の100�
 // --- 取り込み直後の先読み ---------------------------------------------
 // 保存した分だけをその場で埋める。保存済み全体を勝手に埋めに行くと、
 // 「保存した単語」画面を開かない利用者の語彙まで外部へ送ることになる。
-function buildPrefetchSandbox(words) {
+function buildPrefetchSandbox(words, level = 'B1') {
   const pieces = [
     `const PREFETCH_BATCH_SIZE = ${html.match(/const PREFETCH_BATCH_SIZE = (\d+);/)[1]};`,
     `const PREFETCH_PERSIST_EVERY_BATCHES = ${html.match(/const PREFETCH_PERSIST_EVERY_BATCHES = (\d+);/)[1]};`,
@@ -1232,7 +1234,7 @@ function buildPrefetchSandbox(words) {
     "const elements = { prefetchAllStatus: null };",
     "let persisted = 0; const persistAppState = () => { persisted += 1; };",
     "const cefrLookups = []; const posLookups = [];",
-    "const resolveCefrOnce = async (t) => { cefrLookups.push(t); return { level: 'B1', estimated: true }; };",
+    `const resolveCefrOnce = async (t) => { cefrLookups.push(t); return { level: ${JSON.stringify(level)}, estimated: true }; };`,
     "const resolvePosOnce = async (t) => { posLookups.push(t); return { tag: 'n', tags: ['n'] }; };",
     "const scheduleIdleTask = (cb) => { setTimeout(cb, 0); };",
     "const normalizeTerm = (t) => String(t).trim().toLowerCase();",
@@ -1926,7 +1928,7 @@ test("短期の出し直しは通常・遅い正解で5〜8問後、誤答で2�
 test("復習中の正解に遅い正解・あやふやが続くと、新しい語を優先して翌日のSRSに回す", () => {
   const P = buildLearningPersistenceSandbox();
   const now = Date.now();
-  const tomorrow = now + 86_400_000;
+  const tomorrow = buildLearningSandbox().srsDueAt(now, 86_400_000);
   const slow = { responseMs: 5000 };
   const mid = { promptMode: "flashcard", selfAssessment: "mid", skipSpeedGate: true };
   for (const [first, second] of [[slow, slow], [{ responseMs: 1000 }, slow], [mid, mid]]) {
@@ -2477,4 +2479,102 @@ test("取り込み: 見出し語と違う英単語なら、繰り返しとみな
   const result = q.parseVocabulary("beautiful\n走る run", null);
   assert.deepEqual(Array.from(result.candidates), []);
   assert.deepEqual(Array.from(result.unreadableLines), [1, 2]);
+});
+
+test("レベル不明の結果は保存しない（合流で null に戻り、端末どうしが保存し合うため）", async () => {
+  const words = [{ id: "p", term: "look after", cefr: null, pos: { tag: "v", tags: ["v"] } }];
+  const p = buildPrefetchSandbox(words, null);
+  p.queueMetadataPrefetch(words);
+  await settle(p, 1);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(words[0].cefr, null);
+  assert.equal(p.persisted(), 0);
+
+  const sandbox = { setTimeout, __words: words, persisted: 0, lookups: 0 };
+  new Script([
+    "let activeStepId = 'library', cefrBackfillRunning = false, libraryMetadataGeneration = 0;",
+    "const METADATA_IDLE_BATCH_SIZE = 4;",
+    "const appState = { words: __words, activeDeckId: 'all' };",
+    "const persistAppState = () => { persisted += 1; };",
+    "const resolveCefrOnce = async () => { lookups += 1; return { level: null, estimated: true }; };",
+    "const scheduleIdleTask = (cb) => { setTimeout(cb, 0); };",
+    "const elements = { savedList: { querySelector: () => null } };",
+    "const normalizeTerm = (t) => String(t).trim().toLowerCase();",
+    extractFunction("scopedWords"),
+    extractFunction("libraryMetadataWorkIsCurrent"),
+    extractFunction("savedWordsInScope"),
+    extractFunction("backfillSavedCefr"),
+    "backfillSavedCefr();",
+  ].join("\n\n")).runInNewContext(sandbox);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(sandbox.lookups, 1);
+  assert.equal(words[0].cefr, null);
+  assert.equal(sandbox.persisted, 0);
+});
+
+// --- 復習の期限は朝4時にそろえる -------------------------------------------
+function withTimeZone(zone, run) {
+  const saved = process.env.TZ;
+  process.env.TZ = zone;
+  try {
+    run();
+  } finally {
+    if (saved === undefined) delete process.env.TZ;
+    else process.env.TZ = saved;
+  }
+}
+
+test("復習の期限: 1日以上の間隔は朝4時、元の時刻より遅くせず、当日にも戻らない", () => {
+  withTimeZone("Asia/Tokyo", () => {
+    const L = buildLearningSandbox();
+    const at = (d, h, m = 0) => new Date(2026, 11, d, h, m).getTime();
+    for (const [solved, due] of [[at(29, 22), at(30, 4)], [at(30, 1), at(31, 1)], [at(30, 5), at(31, 4)]]) {
+      // 速い正解・遅い正解・誤答の3経路すべて。
+      for (const [correct, responseMs] of [[true, 1000], [true, 6000], [false, 1000]]) {
+        const word = freshWord();
+        L.applyLearningResult(word, correct, false, solved, { responseMs });
+        assert.equal(word.learning.nextReviewAt, due, `${new Date(solved)} ${correct} ${responseMs}`);
+      }
+    }
+    assert.equal(L.srsDueAt(at(29, 22), 3 * 86_400_000), at(32, 4));
+    // 1日未満の間隔はそのまま。
+    assert.equal(L.srsDueAt(at(29, 22), 10 * 60_000), at(29, 22, 10));
+    assert.equal(L.srsDueAt(at(30, 5), 12 * 3_600_000), at(30, 17));
+    assert.equal(L.srsDueAt(at(29, 22), 12 * 3_600_000), at(30, 10));
+    // 保存済みの期限は、期限前の正解では変えない。
+    const word = freshWord();
+    Object.assign(word.learning, { status: "review", srsStage: 2, nextReviewAt: at(31, 15, 30) });
+    L.applyLearningResult(word, true, false, at(30, 9), { responseMs: 1000 });
+    assert.equal(word.learning.nextReviewAt, at(31, 15, 30));
+  });
+});
+
+test("復習の期限: 夏時間の切り替え日も朝4時で、同じ日に戻らない", () => {
+  withTimeZone("America/New_York", () => {
+    const L = buildLearningSandbox();
+    const at = (month, d, h, m = 0) => new Date(2026, month, d, h, m).getTime();
+    const day = 86_400_000;
+    assert.equal(L.srsDueAt(at(2, 7, 22), day), at(2, 8, 4)); // 23時間の日へ
+    assert.equal(L.srsDueAt(at(2, 7, 1), day), at(2, 7, 1) + day);
+    assert.equal(L.srsDueAt(at(9, 31, 22), day), at(10, 1, 4)); // 25時間の日へ
+    // 25時間の日の0時台は24時間後も同じ日。4時へ早めず、元の時刻のまま。
+    const solved = at(10, 1, 0, 30);
+    assert.equal(L.srsDueAt(solved, day), solved + day);
+  });
+});
+
+test("自信ありで外した語は、解き直しの正解で一覧から外れる", () => {
+  const sandbox = { saved: null };
+  new Script([
+    "let store = { pending: {}, tally: {}, verified: { correct: 0, wrong: 0 }, overconfident: ['w1', 'w2'] };",
+    "const loadConfidenceStore = () => store;",
+    "const saveConfidenceStore = (next) => { store = next; globalThis.saved = next; };",
+    extractFunction("verifyConfidenceOnAnswer"),
+    "verifyConfidenceOnAnswer('w1', false, 'meaning-choice');",
+    "globalThis.afterWrong = store.overconfident.join();",
+    "verifyConfidenceOnAnswer('w1', true, 'meaning-choice');",
+  ].join("\n")).runInNewContext(sandbox);
+  assert.equal(sandbox.afterWrong, "w1,w2");
+  assert.equal(sandbox.saved.overconfident.join(), "w2");
+  assert.equal(sandbox.saved.verified.correct, 0, "申告の無い解答は較正に数えない");
 });

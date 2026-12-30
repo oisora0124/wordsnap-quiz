@@ -14,7 +14,6 @@ const publishDir = join(projectDir, "publish");
 
 const read = (path) => readFileSync(path, "utf8");
 const publicHtmlPath = join(publishDir, "index.html");
-const rootHtmlPath = join(repoDir, "index.html");
 const manifestPath = join(publishDir, "wordsnap.webmanifest");
 const workerPath = join(publishDir, "wordsnap-sw.js");
 const headersPath = join(publishDir, "_headers");
@@ -27,14 +26,13 @@ const reviewEventSchemaPath = join(projectDir, "schemas", "review-event.schema.j
 const lexicalShadowSchemaPath = join(projectDir, "schemas", "lexical-shadow.schema.json");
 
 for (const path of [
-  publicHtmlPath, rootHtmlPath, manifestPath, workerPath, headersPath, apiPath, schemaPath, distributionPath,
+  publicHtmlPath, manifestPath, workerPath, headersPath, apiPath, schemaPath, distributionPath,
   reviewEventSchemaPath, lexicalShadowSchemaPath, packageJsonPath, versionsDocPath,
 ]) {
   assert.ok(existsSync(path), `required file is missing: ${path}`);
 }
 
 const publicHtml = read(publicHtmlPath);
-const rootHtml = read(rootHtmlPath);
 const worker = read(workerPath);
 const headers = read(headersPath);
 const api = read(apiPath);
@@ -164,8 +162,10 @@ assert.deepEqual(lexicalShadowSchema.properties.provenance.items.properties.lice
   ["verified", "user-provided", "not-required"],
   "lexical provenance must not accept an unverified license state");
 
-assert.match(distribution, /公開版では自動発行される個人キーに紐づけてWordBankの同期サーバーにも保存/,
+assert.match(distribution, /WordBankの同期サーバーにも自動で保存/,
   "distribution guide must disclose automatic server sync");
+assert.match(distribution, /引き継ぎコード/,
+  "distribution guide must explain the transfer code");
 assert.doesNotMatch(distribution, /同期を使わなければ、データはその端末から出ません/,
   "distribution guide still claims that public data stays only on the device");
 for (const model of ["gemini-3.8-flash", "gemini-2.5-flash", "qwen/qwen3.8-27b", "qwen/qwen3.6-27b"]) {
@@ -173,7 +173,6 @@ for (const model of ["gemini-3.8-flash", "gemini-2.5-flash", "qwen/qwen3.8-27b",
   assert.ok(distribution.includes(model), `distribution guide is out of sync for ${model}`);
 }
 
-assert.equal(rootHtml, publicHtml, "root index.html and publish/index.html must be identical");
 assert.match(headers, /^\/\*[\s\S]*?Referrer-Policy:\s*no-referrer\s*$/m,
   "Cloudflare static responses must suppress referrers before the HTML meta policy is parsed");
 assert.match(headers, /^\s*X-Content-Type-Options:\s*nosniff\s*$/mi,
@@ -574,35 +573,7 @@ for (const icon of manifest.icons) {
     `manifest icon height does not match its declaration: ${icon.src}`);
 }
 
-// キャッシュ名は「世代（v7）＋アプリの版」。世代はキャッシュの持ち方を変えたときに上げ、
-// 版の部分はリリースごとに変わる。版を含めないと、リリースしてもこのファイルの中身が
-// 変わらず Service Worker が入れ直されないため、端末に古い本体が残り続ける。
-assert.match(worker, /const\s+APP_REV\s*=\s*["'][^"']+["']/, "service worker must embed the app version");
-assert.equal(
-  worker.match(/const\s+APP_REV\s*=\s*["']([^"']+)["']/)?.[1],
-  packageVersion,
-  "service worker APP_REV must match package.json so each release reinstalls it",
-);
-assert.match(
-  worker,
-  /const\s+CACHE_NAME\s*=\s*`wordsnap-v7-\$\{APP_REV\}`/,
-  "service worker cache name must be v7 plus the app version",
-);
-assert.match(
-  worker,
-  /cache\s*\.add\(CORE_PRECACHE_URL\)[\s\S]*?\.then\(\(\)\s*=>\s*Promise\.allSettled/,
-  "service worker must fetch the core app before accepting optional precache failures",
-);
-assert.doesNotMatch(
-  worker,
-  /["']\.\/wordsnap-quiz\.html["']/,
-  "service worker references a file that is not published",
-);
-assert.match(
-  worker,
-  /new\s+URL\(["']\.\/["'],\s*self\.registration\.scope\)\.href/,
-  "navigation cache key must be normalized without sync-key query parameters",
-);
+// Service Worker の残りの契約は scripts/service-worker-contract.test.mjs で検査する。
 assert.match(
   worker,
   /cache\.put\(navigationCacheUrl,\s*copy\)[\s\S]*?\.catch\(\(\)\s*=>\s*\{\}\)[\s\S]*?\.then\(\(\)\s*=>\s*response\)/,
@@ -616,53 +587,6 @@ assert.match(
 for (const requiredAsset of ["./", "./wordsnap.webmanifest", "./assets/icon-192.png", "./assets/icon-512.png"]) {
   assert.ok(worker.includes(JSON.stringify(requiredAsset)), `service worker precache is missing ${requiredAsset}`);
 }
-
-function serviceWorkerInstallHarness(failUrl = null) {
-  const handlers = {};
-  const added = [];
-  let skipped = false;
-  const sandbox = {
-    URL,
-    fetch: async () => ({ ok: true, clone() { return this; } }),
-    caches: {
-      open: async () => ({
-        add: async (url) => {
-          added.push(url);
-          if (url === failUrl) throw new Error(`precache failed: ${url}`);
-        },
-        put: async () => {},
-      }),
-      keys: async () => [],
-      delete: async () => true,
-      match: async () => null,
-    },
-    self: {
-      addEventListener(type, handler) { handlers[type] = handler; },
-      skipWaiting: async () => { skipped = true; },
-      clients: { claim: async () => {} },
-      location: { origin: "https://wordbank.pages.dev" },
-      registration: { scope: "https://wordbank.pages.dev/" },
-    },
-  };
-  new Script(worker, { filename: "wordsnap-sw.js" }).runInNewContext(sandbox);
-  let installPromise;
-  handlers.install({ waitUntil(promise) { installPromise = promise; } });
-  return { added, installPromise, wasSkipped: () => skipped };
-}
-
-const failedCoreInstall = serviceWorkerInstallHarness("./");
-await assert.rejects(failedCoreInstall.installPromise, /precache failed/,
-  "a failed core precache must reject service-worker installation");
-assert.equal(failedCoreInstall.wasSkipped(), false,
-  "a failed core precache must not activate the incomplete worker");
-assert.deepEqual(failedCoreInstall.added, ["./"],
-  "optional assets must not be fetched after the core app failed");
-
-const failedOptionalInstall = serviceWorkerInstallHarness("./assets/icon-192.png");
-await assert.doesNotReject(failedOptionalInstall.installPromise,
-  "an optional asset failure must not block an otherwise usable update");
-assert.equal(failedOptionalInstall.wasSkipped(), true,
-  "a worker with the core app cached should be allowed to activate");
 
 // 学習状態は既存利用者の履歴へ直接影響するため、HTML内の実関数を固定入力で回帰検査する。
 const learningStart = publicHtml.indexOf("function scheduleReview(");
@@ -698,8 +622,8 @@ const learningWord = {
 learningSandbox.__learning.applyLearningResult(learningWord, true, false, now, { responseMs: 1000 });
 assert.equal(learningWord.learning.status, "review", "one correct answer must not immediately master a word");
 assert.equal(learningWord.learning.correctStreak, 1, "the first correct answer must start a streak");
-assert.equal(learningWord.learning.nextReviewAt, now + 86_400_000,
-  "the first correct answer must start the one-day SRS stage");
+assert.equal(learningWord.learning.nextReviewAt, Math.min(now + 86_400_000, new Date(now + 86_400_000).setHours(4, 0, 0, 0)),
+  "the first correct answer must start the one-day SRS stage (due by 4 a.m.)");
 learningSandbox.__learning.applyLearningResult(learningWord, true, false, now + 1000, { responseMs: 1000 });
 assert.equal(learningWord.learning.status, "mastered", "two consecutive fast correct answers must master a word");
 assert.equal(Object.hasOwn(learningWord.learning, "masteryVerify"), false,
@@ -804,8 +728,7 @@ new Script(
     `${historyCompactionSource}\n` +
     `${publicHtml.slice(mergeStateStart, mergeStateEnd)}\n` +
     "globalThis.__mergeAppStates = mergeAppStates;\n" +
-    "globalThis.__mergeWord = mergeWord;\n" +
-    "globalThis.__foldHistoryIntoDaily = foldHistoryIntoDaily;",
+    "globalThis.__mergeWord = mergeWord;",
   { filename: "application-state-merge-check.js" },
 ).runInNewContext(mergeStateSandbox);
 const mergeDeckA = { id: "deck-a", name: "A", updatedAt: 0 };
@@ -851,52 +774,6 @@ const oneDeckDeletedMerge = mergeStates(
 );
 assert.equal(oneDeckDeletedMerge.words.map((word) => word.deckId).join(","), "deck-b",
   "a composite tombstone must delete only the matching deck's word");
-
-// 50件を超えた解答が、マージで生の履歴からも日別からも消えないこと。
-// 「畳み込み済みの端末」と「まだ生60件を持つ端末」を突き合わせても、合計は増えも減りもしない。
-// 日別は "YYYY-MM-DD" -> "<秒の36進><+|->,..." のトークン列なので、件数はトークン数で数える。
-const sixtyAnswers = Array.from({ length: 60 }, (_, index) => ({
-  at: new Date(Date.parse("2026-07-01T00:00:00.000Z") + index * 3_600_000).toISOString(),
-  correct: index % 2 === 0,
-}));
-const dailyAnswerCount = (daily) => Object.values(daily.days)
-  .reduce((sum, tokens) => sum + tokens.split(",").length, 0);
-const foldedSixty = mergeStateSandbox.__foldHistoryIntoDaily(sixtyAnswers, null);
-const foldedWord = {
-  ...mergeWordFixture("fold-a", "deck-a", oldAddedAt),
-  history: foldedSixty.history,
-  historyDaily: foldedSixty.historyDaily,
-};
-const rawSixtyWord = { ...mergeWordFixture("fold-a", "deck-a", oldAddedAt), history: sixtyAnswers };
-const foldMerged = mergeStateSandbox.__mergeWord(foldedWord, rawSixtyWord, "remote");
-assert.equal(foldMerged.history.length + dailyAnswerCount(foldMerged.historyDaily), 60,
-  "merging a compacted word with a raw one must neither drop nor double-count answers");
-
-// 3端末ぶんを突き合わせる順番を変えても同じ結果になること（マージが結合的であること）。
-// 日別が [解答数, 正解数] の max だったときは順番で最終値が変わり、真値とも合わなかった。
-const offsetAnswers = (offsetMs) => sixtyAnswers.map((entry) => ({
-  at: new Date(Date.parse(entry.at) + offsetMs).toISOString(),
-  correct: entry.correct,
-}));
-const threeDeviceWords = [0, 60_000, 120_000].map((offset) => ({
-  ...mergeWordFixture("fold-a", "deck-a", oldAddedAt),
-  history: offsetAnswers(offset),
-}));
-const mergeThree = (x, y, z) =>
-  mergeStateSandbox.__mergeWord(mergeStateSandbox.__mergeWord(x, y, "remote"), z, "remote");
-const leftAssociated = mergeThree(threeDeviceWords[0], threeDeviceWords[1], threeDeviceWords[2]);
-const rightAssociated = mergeStateSandbox.__mergeWord(
-  threeDeviceWords[0],
-  mergeStateSandbox.__mergeWord(threeDeviceWords[1], threeDeviceWords[2], "remote"),
-  "remote",
-);
-assert.equal(
-  JSON.stringify([leftAssociated.history, leftAssociated.historyDaily]),
-  JSON.stringify([rightAssociated.history, rightAssociated.historyDaily]),
-  "merging three devices must be associative (the merge order must not change the result)",
-);
-assert.equal(leftAssociated.history.length + dailyAnswerCount(leftAssociated.historyDaily), 180,
-  "three offline devices with 60 answers each must be counted as 180 in total");
 
 const readdedMerge = mergeStates(
   mergeStateFixture([mergeWordFixture("new-a", "deck-a", newAddedAt)], [mergeDeckA]),

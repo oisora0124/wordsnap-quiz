@@ -144,6 +144,8 @@ test("まとめた訳のどれかと同じ訳の語は誤答にしない", () =>
     [word("tome", "本"), word("reserve", "予約を入れる"), word("volume", "本／巻"), word("cat", "猫")], answer);
   assert.deepEqual(Array.from(picked, (w) => w.term), ["cat"]);
   assert.equal(meaningsTooClose("予約を入れる", "本／予約を入れる"), true);
+  // 訳の編集で「、」区切りにした語も同じ扱い。
+  assert.equal(meaningsTooClose("得る、手に入れる", "得る"), true);
   // ／ の無い訳どうしは従来どおり
   assert.equal(meaningsTooClose("本", "本棚"), false);
   assert.equal(meaningsTooClose("変える", "部分的に変える"), true);

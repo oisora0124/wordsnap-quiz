@@ -490,3 +490,48 @@ test("内蔵単語帳を全部入れた規模（9000語）の起動時同期が�
   });
   assert.ok(ms < 4000, `9000語の起動時同期に ${ms.toFixed(0)}ms かかっている`);
 });
+
+test("一括削除は、ゴミ箱の正規化を選択数ぶん繰り返さない", () => {
+  let calls = 0;
+  const context = { appState: { trash: [], deletions: {} }, count: () => { calls += 1; } };
+  vm.runInNewContext(
+    [
+      "const deletionTimeFor = () => 1;",
+      "const deletionKeyForWord = (w) => w.term;",
+      "const trashKeyForWord = (w) => w.term;",
+      "const createId = () => 'x';",
+      "const normalizeWord = (w) => w;",
+      "const sanitizeTrash = (raw) => { count(); return raw; };",
+      extractFunction("recordDeletions"),
+      "recordDeletions(Array.from({ length: 2000 }, (_, i) => ({ term: `t${i}` })));",
+    ].join("\n"),
+    context,
+  );
+  assert.equal(calls, 1);
+  assert.equal(context.appState.trash.length, 2000);
+  assert.match(html, /recordDeletions\(targets\);/, "一括削除の確定がまとめて記録する");
+});
+
+test("9000語の学習済みバックアップは、読み込み上限に収まる（字下げなし）", () => {
+  const start = html.indexOf('elements.exportButton.addEventListener("click", () => {');
+  const handler = html.slice(start, html.indexOf("\n});", start) + 4);
+  const state = makeState(9000, 0);
+  const declared = html.match(/^const IMPORT_MAX_FILE_BYTES = ([\d *]+);/m);
+  assert.ok(declared, "読み込み上限の定数が見つかること");
+  const limit = declared[1].split("*").reduce((total, n) => total * Number(n), 1);
+  let text = "";
+  let click = null;
+  vm.runInNewContext(handler, {
+    elements: { exportButton: { addEventListener: (_, fn) => { click = fn; } } },
+    buildJsonBackupPayload: () => state,
+    Blob: class { constructor(parts) { text = parts.join(""); } },
+    downloadBlob: () => {},
+    setStatus: () => {},
+    trackUsage: () => {},
+  });
+  click();
+  assert.equal(text, JSON.stringify(state), "字下げを付けない（項目は変えない）");
+  // 実データは例文や訳が長く、学習済み9000語は字下げ付きで13MiBになる。増えても読み戻せる余裕を見る
+  assert.ok(limit >= 32 * 1024 * 1024, "学習履歴が増えても読み戻せる余裕がある");
+  assert.ok(Buffer.byteLength(text) < limit);
+});
