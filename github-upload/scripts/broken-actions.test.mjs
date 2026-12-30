@@ -311,7 +311,7 @@ test("同期先を保存できないときは、同期を始めず、切り替�
     setSyncStatus: (m) => said.push(m),
   });
   const ctx = make("ws_a");
-  run(ctx, fn("saveSetting"), fn("storeSyncId"), fn("hasLocalContent"), fn("blockLegacySwitchWhileV2"), fn("readSyncSwitchMark"), fn("adoptForeignSyncId"), fn("connectWordsnapSync"), fn("startSyncWithEstablishedIdentity"));
+  run(ctx, fn("saveSetting"), fn("storeSyncId"), fn("hasLocalContent"), fn("hasMergeableContent"), fn("blockLegacySwitchWhileV2"), fn("readSyncSwitchMark"), fn("adoptForeignSyncId"), fn("connectWordsnapSync"), fn("startSyncWithEstablishedIdentity"));
   assert.equal(ctx.storeSyncId("ws_a"), true, "保存済みなら書き直さない");
   assert.equal(await ctx.adoptForeignSyncId("ws_b"), "pending");
   assert.equal(ctx.elements.syncSwitchWarning.hidden, false, "バナーにも理由を出す");

@@ -1268,7 +1268,7 @@ function crossTabSandbox() {
     extractFunction("haltSyncForForeignTarget"),
     extractFunction("syncTargetChangedElsewhere"),
     extractFunction("activeRoomIdFromStored"),
-    "let connectedSyncTarget = ''; let syncTargetHalted = false;",
+    "let connectedSyncTarget = ''; let syncTargetHalted = false; const SYNC_SWITCH_KEY = 'wordsnap-sync-switching:v1';",
     html.slice(storageStart, storageEnd + 4),
     extractFunction("pushWordsnapState"),
     extractFunction("aiSecretNewerThan"),
@@ -1444,7 +1444,7 @@ function transportSandbox() {
   };
   const storageStart = html.indexOf('window.addEventListener("storage", (event) => {');
   run(ctx, [
-    "let connectedSyncTarget = ''; let syncTargetHalted = false;",
+    "let connectedSyncTarget = ''; let syncTargetHalted = false; const SYNC_SWITCH_KEY = 'wordsnap-sync-switching:v1';",
     extractFunction("staleSyncError"),
     extractFunction("isStaleSyncError"),
     extractFunction("syncSendGuardHolds"),

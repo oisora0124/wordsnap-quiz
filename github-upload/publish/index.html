@@ -7456,7 +7456,7 @@ accurate 正確な"
       </section>
       <footer class="app-footer" aria-label="アプリ情報">
         <span>WordBank</span>
-        <span class="app-footer-version">バージョン 1.9.1</span>
+        <span class="app-footer-version">バージョン 1.9.2</span>
         <span class="app-footer-note">
           新しい版が出ると画面でお知らせします。出ないときは、アプリを一度終了して開き直してください。
         </span>
@@ -7650,7 +7650,7 @@ const WordBankTelemetry = (() => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   // フッターの表示バージョンと必ず同じ値にする（check-release.mjs が一致を強制）。
   // 利用者が「バージョン 1.0.74」と伝えてきたら、そのまま telemetry.app_rev で絞り込める。
-  const APP_REV = "1.9.1";
+  const APP_REV = "1.9.2";
   const USAGE_NAMES = new Set([
     "quiz-answer",
     "flashcard-answer",
@@ -20476,7 +20476,8 @@ function persistAppState(options = {}) {
   // 最新の保存試行について警告する（古い非同期結果で表示を巻き戻さない）。
   if (localSaved && switchTarget) clearSyncSwitchMark(switchTarget);
   const finishStorageCheck = (idbSaved) => {
-    if (idbSaved && switchTarget) clearSyncSwitchMark(switchTarget);
+    // 待つ間に「元に戻す」が印を書き戻していたら消さない
+    if (idbSaved && switchTarget && switchTarget === loadedSwitchTarget) clearSyncSwitchMark(switchTarget);
     if (writeGeneration !== storageWriteGeneration) return;
     showRuntimeStorageWarning(!localSaved && !idbSaved);
   };
@@ -22454,6 +22455,8 @@ function activateV2Credential(credential, stateRev) {
   const active = writeV2Credential({ ...credentialWithProvenance, status: "active" });
   // 永続化に成功した後でだけ通常通信をV2へ切り替える。先に切り替えると、
   // localStorage失敗時に再読込後のlegacy経路と食い違うため、この順序を固定する。
+  // この部屋へ送るのは本人が選んだ操作。解かないと、この部屋との同期が黙って止まる。
+  confusionIdentityPending = false;
   stopSyncPolling();
   bumpSyncRequestGen();
   syncState.rev = Math.max(0, Number(stateRev) || 0);
@@ -22792,6 +22795,8 @@ async function adoptV2Room(credential, { onBeforeReplace } = {}) {
       adopted = await onBeforeReplace(data, localSnapshot);
       if (!adopted) return null;
     }
+    // 「元に戻す」で未確認の単語が戻るときは、切り替えの印と確認待ちも戻す。
+    if (typeof confusionIdentityPending !== "undefined" && confusionIdentityPending) previous.switchMark = localStorage.getItem(SYNC_SWITCH_KEY) ?? "";
     const active = activateV2Credential(credential, adopted.stateRev);
     // 合流時は手元のデータを勝手に新しい領域へ送らず、確認済みの同期先を正として
     // 端末表示を切り替える。以後の通常同期はactive資格情報で行う。
@@ -23082,6 +23087,12 @@ function beginRecoveryCommit() {
 // 端末の内容（語・ゴミ箱）が 1 つでもあれば、置き換える前に選ばせ、退避する。
 function hasLocalContent(state) {
   return (state?.words?.length || 0) > 0 || (state?.trash?.length || 0) > 0;
+}
+
+// 削除の記録だけでも、合流すると同期先の同じ単語が消える。
+function hasMergeableContent(state) {
+  return hasLocalContent(state) ||
+    [state?.deletions, state?.deckDeletions, state?.trashPurges].some((record) => Object.keys(record || {}).length > 0);
 }
 
 // 復旧の onBeforeReplace。端末に語（またはゴミ箱）があれば必ず 3 択を経る（不変条件 3）。
@@ -24326,9 +24337,8 @@ function recoverInterruptedSyncSwitch() {
       if (!stored && identityClaimBlocksDecision()) return; // 別のタブが切り替えの最中
       // キーが印と違えば、その後の操作が決めたもの。壊れた印は、どのキーの単語か分からないので戻す側にする。
       if (!mark.to || !stored || stored === mark.to) {
-        // 前のキーが無ければ、端末の単語は新しい専用のキーに置く。
-        const back = mark.from || (hasLocalContent(appState) ? generatePrivateKey() : "");
-        if (back) localStorage.setItem(SYNC_ID_KEY, back);
+        // 前のキーが無ければ、端末の単語は新しい専用のキーに置く。空に見えても、保存の読み込みが遅れているだけのことがある。
+        localStorage.setItem(SYNC_ID_KEY, mark.from || generatePrivateKey());
       }
     }
     localStorage.removeItem(SYNC_SWITCH_KEY);
@@ -24386,8 +24396,14 @@ function activeRoomIdFromStored(value) {
 // 判定は「束縛済みの同期先と、localStorage から読み直した今の同期先が違うか」。oldValue には頼らない
 // （別タブが新しく発行したときは oldValue が null）。まだ一度も送受信していないタブだけ、oldValue を手掛かりに使う。
 window.addEventListener("storage", (event) => {
-  if (event.key !== null && event.key !== SYNC_V2_CREDENTIAL_KEY && event.key !== SYNC_ID_KEY) return;
+  if (event.key !== null && event.key !== SYNC_V2_CREDENTIAL_KEY && event.key !== SYNC_ID_KEY && event.key !== SYNC_SWITCH_KEY) return;
   if (syncTargetHalted) return;
+  if (event.key === SYNC_SWITCH_KEY) {
+    // 別のタブが、いまの同期先を「まだ確認できていない」に戻した。このタブが保存すると、戻した単語と印を消す。
+    const { expectedSyncId } = syncRequestRoute();
+    if (expectedSyncId && readSyncSwitchMark()?.to === expectedSyncId) haltSyncForForeignTarget();
+    return;
+  }
   if (typeof personalKeyChangedElsewhere === "function" && personalKeyChangedElsewhere()) {
     haltSyncForForeignTarget();
     return;
@@ -25078,6 +25094,7 @@ async function connectWordsnapSync(options = {}) {
   }
   if (!elements.syncIdInput) return;
   if (syncState.adoptInFlight) return; // 切り替え先を読み込む間は、端末のデータを別のキーと合流させない
+  if (typeof confusionIdentityPending !== "undefined" && confusionIdentityPending) return; // 読み込めなかった後も同じ
   if (syncRequestRoute().isV2Native) return connectV2NativeSync(options);
   const id = cleanSyncId(elements.syncIdInput.value);
   if (!id) {
@@ -25281,6 +25298,8 @@ async function pushWordsnapState(options = {}) {
   if (!identity.expectedSyncId || !syncServerAvailable()) return;
   if (!syncState.connected && !options.force) return;
   if (syncState.adoptInFlight) return; // 切り替え先を読み込む間は、前のキーのデータを送らない
+  // 読み込めなかった後は、本人が押した新しいキーの発行（manual）だけを通す。
+  if (!options.manual && typeof confusionIdentityPending !== "undefined" && confusionIdentityPending) return;
   // 満杯の直後は、サーバーにまだ無い部屋（rev 0）を自動では作りに行かない。手動の操作は通す。
   if (!options.manual && !syncState.rev && Date.now() < (syncState.storageFull?.until || 0)) {
     setSyncStatus(syncState.storageFull.message, "error");
@@ -25407,6 +25426,11 @@ async function pullWordsnapState(options = {}) {
   if (syncState.pulling) return false;
   // 切り替え先を読み込んでいる間は、端末のデータがまだ前のキーのもの。切り替え先と混ぜない。
   if (syncState.adoptInFlight) return false;
+  // 読み込めなかった後は、画面の単語がいまの同期先のものと限らないので混ぜない。
+  if (typeof confusionIdentityPending !== "undefined" && confusionIdentityPending) {
+    if (!options.silent) setSyncStatus(UNCONFIRMED_SWITCH_MESSAGE, "error");
+    return false;
+  }
   if (typeof syncTargetChangedElsewhere === "function" && syncTargetChangedElsewhere()) return false;
   if ((Number(syncState.checkedPersistInFlight) || 0) > 0) {
     // 保存待ちの間は合流しない（取り消しが合流分まで捨てるため）。保存後に取り直す。
@@ -25434,9 +25458,8 @@ async function pullWordsnapState(options = {}) {
     const remoteRev = Number(remote.stateRev) || 0;
     let changed = false;
     const reconnected = !syncState.connected;
-    const identityPending = typeof confusionIdentityPending !== "undefined" && confusionIdentityPending;
     // 一度も読めていない接続（起動時の失敗）は、前回から残る端末だけの変更も手動同期と同じく比べて送る。
-    const compare = !options.silent || (reconnected && !syncState.rev && !identityPending);
+    const compare = !options.silent || (reconnected && !syncState.rev);
     let needsPush = compare && !remote.state;
     if (compare && remote.state) {
       // 手動同期では端末に変化がなくても、サーバーに足りない変更があれば送る。
@@ -25462,16 +25485,14 @@ async function pullWordsnapState(options = {}) {
     syncState.rev = remoteRev;
     syncState.connected = true;
     // 全体を突き合わせたとき（compare）だけ。定期取得の「変化なし」は照合ではない。
-    if (compare && remote.state && !needsPush && !identityPending) markSyncedThrough(dirtyGen, persistEditGen);
-    if (!options.silent && identityPending) {
-      setSyncStatus("サーバーから読み込みましたが、この端末の変更はまだ送っていません。");
-    } else if (needsPush) {
+    if (compare && remote.state && !needsPush) markSyncedThrough(dirtyGen, persistEditGen);
+    if (needsPush) {
       await pushWordsnapState({ force: true, manual: !options.silent });
-    } else if (reconnected && !identityPending && syncState.dirtyGen > syncState.syncedGen &&
+    } else if (reconnected && syncState.dirtyGen > syncState.syncedGen &&
                !syncState.pushTimer && !syncState.retryTimer && !syncState.pushing) {
       // 取得失敗中に発火して送れなかった予約を、編集世代を進めずに立て直す。
       reserveSyncPush();
-    } else if (!options.silent || (reconnected && !identityPending && syncState.dirtyGen <= syncState.syncedGen)) {
+    } else if (!options.silent || (reconnected && syncState.dirtyGen <= syncState.syncedGen)) {
       // 復帰できたら「未同期」とエラー文を消す。
       setSyncStatus("✓ サーバーに保存済み（最新です）", "live");
     }
@@ -25544,10 +25565,16 @@ async function forcePushOverwrite() {
     // 切り替えていた場合に「通信していない保存先」を検証済みにしてしまう。
     const forcedTarget = syncRequestRoute().expectedSyncId;
     const forcedWordCount = appState?.words?.length || 0;
+    const { dirtyGen } = syncState;
     const result = await syncPutState(null, { force: true }); // V2はforce=1も必須
     syncState.rev = Number(result.stateRev) || syncState.rev;
     syncState.connected = true;
     recordVerifiedSync(result.verifiedSyncTarget || forcedTarget, forcedWordCount);
+    if (typeof confusionIdentityPending !== "undefined" && confusionIdentityPending) {
+      confusionIdentityPending = false; // 本人が選んで、端末の単語を同期先の内容にした
+      startSyncPolling();
+      if (syncState.dirtyGen !== dirtyGen) scheduleSyncPush(); // 送信中の編集は、つながる前なので予約されていない
+    }
     setSyncStatus("✓ この端末の内容でサーバーを更新しました。他の端末の単語が合流して戻ったら、その端末で選んで削除してください（削除は全端末に伝わります）。", "live");
   } catch (error) {
     if (isStaleSyncError(error)) return; // キー切替で破棄された応答は無視
@@ -25588,6 +25615,9 @@ async function forcePullReplace() {
     const localSnapshot = snapshotState();
     syncState.rev = Number(remote.stateRev) || syncState.rev;
     syncState.connected = true;
+    const unconfirmed = typeof confusionIdentityPending !== "undefined" && confusionIdentityPending;
+    // 「元に戻す」で未確認の単語が戻るときは、切り替えの印と確認待ちも戻す。
+    const switchMark = unconfirmed ? localStorage.getItem(SYNC_SWITCH_KEY) ?? "" : undefined;
     // applyingRemote 中の persist は再プッシュしない（サーバー内容をそのまま採用するため）
     syncState.applyingRemote = true;
     // 切り替え先を読み込めなかった後は、画面の語がまだ前の部屋のもの。
@@ -25602,9 +25632,10 @@ async function forcePullReplace() {
     persistAppState();
     syncState.applyingRemote = false;
     renderAll();
-    offerUndo(localSnapshot, { credential: readV2Credential(), legacyId: syncRequestRoute().legacyId });
+    offerUndo(localSnapshot, { credential: readV2Credential(), legacyId: syncRequestRoute().legacyId, switchMark });
     // 置換したのでローカル＝サーバー。この保存先に何語入っているかも確定している。
     recordVerifiedSync(remote.verifiedSyncTarget || pulledTarget, appState.words.length);
+    if (unconfirmed) startSyncPolling();
     setSyncStatus(
       `✓ サーバーの内容に置き換えました（${appState.words.length}語）。取り消す場合は「保存した単語」の「元に戻す」を押してください。`,
       "live",
@@ -25687,6 +25718,12 @@ async function restoreFromRevision(rev) {
     setSyncStatus("復元する版を確認できませんでした。履歴を読み直してください。", "error");
     return;
   }
+  // 復元と取り消しで、未確認の単語が同期先へ混ざる経路を作らない。
+  if (typeof confusionIdentityPending !== "undefined" && confusionIdentityPending) {
+    setRestoreHistoryStatus(UNCONFIRMED_SWITCH_MESSAGE);
+    setSyncStatus(UNCONFIRMED_SWITCH_MESSAGE, "error");
+    return;
+  }
   // 保存待ちの取り消しが、復元した版を上書きして戻すため。
   if ((Number(syncState.checkedPersistInFlight) || 0) > 0) {
     setRestoreHistoryStatus("この端末への保存の途中です。保存の完了を待ってから、もう一度押してください。");
@@ -25725,8 +25762,6 @@ async function restoreFromRevision(rev) {
     reviveRestoredMeanings(restored, appState);
     syncState.applyingRemote = true;
     try {
-      // 切り替え先を読み込めなかった後は、画面の語がまだ前の部屋のもの。
-      if (confusionIdentityPending) clearSavedList();
       appState = restored;
       invalidatePersonalFactorCache();
       currentQuiz = null;
@@ -26211,7 +26246,16 @@ async function issueNewSyncId() {
       rememberSyncIdInUrl(oldId);
       // 新キー向けに予約された再送を世代ごと破棄してから、旧キーの同期を再開する。
       bumpSyncRequestGen();
+      // 読み込み中の切り替えから戻ったときは、確認待ちも切り替え前に戻す（端末の単語は戻り先のもの）。
+      if (adoptOrigin?.oldId) {
+        confusionIdentityPending = adoptOrigin.wasIdentityPending;
+        putSyncSwitchMark(adoptOrigin.mark); // 印の宛先がずれると、読み込み直した時に戻り先へ混ざる
+      }
       await connectWordsnapSync({ silent: true });
+      if (typeof confusionIdentityPending !== "undefined" && confusionIdentityPending) {
+        setSyncStatus(`新しい個人キーの発行を中止して元のキーに戻しました。${UNCONFIRMED_SWITCH_MESSAGE}`, "error");
+        return;
+      }
       setSyncStatus(
         syncState.connected
           ? "新しい個人キーの発行を中止して元のキーに戻しました。元のキーで同期を再開しました。"
@@ -26245,7 +26289,9 @@ async function adoptForeignSyncId(newId) {
   if (hasUnsentSyncChanges() && !(await flushPendingSyncPushBeforeSwitch())) return;
   const startRoute = syncRequestRoute();
   if (shouldPauseSyncSwitch(newId, startRoute.expectedSyncId, warning)) return "pending";
+  const previousMark = localStorage.getItem(SYNC_SWITCH_KEY);
   const origin = syncState.adoptInFlight?.origin || {
+    mark: previousMark, // 途中の切り替えが印を書き換えても、戻るときは最初の印に戻す
     oldId: startRoute.legacyId,
     oldRev: syncState.rev,
     isV2: startRoute.isV2,
@@ -26254,17 +26300,17 @@ async function adoptForeignSyncId(newId) {
   const { oldId, oldRev, wasIdentityPending } = origin;
   // 何かを変える前に保存する。失敗したら、今の同期先のまま残す。
   loadedSwitchTarget = "";
-  const previousMark = localStorage.getItem(SYNC_SWITCH_KEY);
   // 前の切り替えが読み込めないまま次へ進むときは、単語の持ち主（最初の戻り先）を引き継ぐ。
   const pendingMark = readSyncSwitchMark();
-  const carried = pendingMark?.to && pendingMark.to === oldId ? pendingMark : null;
+  const carried = pendingMark?.to && (pendingMark.to === oldId || wasIdentityPending) ? pendingMark : null;
   const restoreMark = (raw) => {
     if (raw === null) localStorage.removeItem(SYNC_SWITCH_KEY);
     else localStorage.setItem(SYNC_SWITCH_KEY, raw);
   };
   const mark = JSON.stringify({ from: carried ? carried.from : origin.isV2 ? "" : oldId, to: newId });
   // 前の同期先も単語も無い端末には、混ざるものが無い。印を残すと、参加後に足した単語を前の単語と取り違える。
-  const marked = (!oldId && !hasLocalContent(appState)) || saveSetting(SYNC_SWITCH_KEY, mark);
+  const joiningEmpty = !oldId && !hasMergeableContent(appState);
+  const marked = joiningEmpty || saveSetting(SYNC_SWITCH_KEY, mark);
   if (!marked || !storeSyncId(newId)) {
     try { if (marked) restoreMark(previousMark); } catch { /* 残った印は次の起動で片付く */ }
     const message = "この端末に同期先を保存できないため、切り替えませんでした。空き容量を確認して、もう一度お試しください。";
@@ -26283,7 +26329,8 @@ async function adoptForeignSyncId(newId) {
   bumpSyncRequestGen();
   // 識別は先に新しいキーへ変わるが、画面のデータ（appState）は GET が返るまで前の利用者のまま。
   // その間に作った問題の取り違えを新しい利用者の領域へ書かないよう止める。
-  confusionIdentityPending = true;
+  // 混ざるものが無い参加は確認待ちにしない。途中で別の操作に中断されても同期が止まらない。
+  confusionIdentityPending = !joiningEmpty;
   syncState.id = newId;
   syncState.rev = 0;
   syncState.connected = false;
@@ -26347,10 +26394,15 @@ async function adoptForeignSyncId(newId) {
       });
     }
   } catch (error) {
-    if (isStaleSyncError(error)) return; // さらに新しいキー切替があった場合は静かに譲る
+    if (isStaleSyncError(error)) {
+      // さらに新しいキー切替があった場合は静かに譲る。同じキーのまま中断されたら、参加の定期取得は始める。
+      if (joiningEmpty && syncRequestRoute().legacyId === newId && !syncState.adoptInFlight) startSyncPolling();
+      return;
+    }
     syncState.adoptInFlight = null;
     syncState.connected = false;
     if (!oldId || origin.isV2 || remote) {
+      if (joiningEmpty && !remote) startSyncPolling(); // 通信が戻れば自動でつながる
       setSyncStatus(error.message || "切り替え先のデータを読み込めませんでした。", "error");
       return;
     }
@@ -26362,7 +26414,7 @@ async function adoptForeignSyncId(newId) {
         return;
       }
       localStorage.setItem(SYNC_ID_KEY, oldId);
-      restoreMark(carried ? previousMark : null);
+      restoreMark(carried ? origin.mark : null);
     } catch {
       // 容量不足でも、開き直しに使われる切り替え先のキーは残さない。
       try {
@@ -26375,7 +26427,7 @@ async function adoptForeignSyncId(newId) {
     syncState.rev = oldRev;
     confusionIdentityPending = wasIdentityPending;
     applyEstablishedIdentityToUi("");
-    let message = "切り替え先を読み込めなかったので、元のキーに戻しました。";
+    let message = wasIdentityPending ? UNCONFIRMED_SWITCH_MESSAGE : "切り替え先を読み込めなかったので、元のキーに戻しました。";
     // 初回採用の失敗などで元のキーも未確認なら、端末の単語をそこへ自動で合流させない。
     if (!wasIdentityPending) {
       try {
@@ -26703,6 +26755,11 @@ async function bootstrapNewUserIdentity({ foreignSyncId, identityDecisionDeferre
       if (settledLegacyId) {
         // V2が有効でも読み込む（起動時と同じ）。無いと旧方式から移行した端末で接続が始まらない。
         syncState.id = settledLegacyId;
+        // 別のタブの切り替えが終わっていないキーには、このタブの単語を合流させない。
+        if (typeof readSyncSwitchMark === "function" && readSyncSwitchMark()?.to === settledLegacyId) {
+          confusionIdentityPending = true;
+          setSyncStatus(UNCONFIRMED_SWITCH_MESSAGE, "error");
+        }
       } else if (!getActiveV2Credential()) {
         // 満杯なら従来方式の部屋を代わりに作らず、時間をおいた後の保存でやり直す。
         if (Date.now() < (syncState.storageFull?.until || 0)) awaitingFirstWord = true;
@@ -26809,11 +26866,12 @@ function startOtherTabWatch() {
 function initWordsnapSync() {
   if (!elements.syncIdInput) return;
   let keyGenerationFailed = false;
+  // URL より先。戻せなければ URL のキーも消すので、消した後の URL を読む。
+  if (typeof recoverInterruptedSyncSwitch === "function") recoverInterruptedSyncSwitch();
   const params = new URLSearchParams(window.location.search);
   const keyFromUrl = String(params.get("key") || "").trim();
   if (keyFromUrl) saveSetting(SYNC_ACCESS_KEY, keyFromUrl); // 起動の途中で例外にしない
   syncState.accessKey = keyFromUrl || String(localStorage.getItem(SYNC_ACCESS_KEY) || "").trim();
-  if (typeof recoverInterruptedSyncSwitch === "function") recoverInterruptedSyncSwitch();
 
   const idFromUrl = cleanSyncId(params.get("w") || params.get("wordsnap") || params.get("syncId"));
   // 【他人の共有リンク対策】URLのキーが、この端末が最後に使っていた保存済みキーと
@@ -26887,7 +26945,8 @@ function initWordsnapSync() {
       setSyncStatus("キーを読み取れませんでした。個人キー（英数字・ハイフン・アンダーバー）か、?w= 付きの個人リンクを貼り付けてください。", "error");
       return;
     }
-    if (id === syncRequestRoute().legacyId) {
+    // 読み込めなかった後は、同じキーでやり直せるようにする
+    if (id === syncRequestRoute().legacyId && !confusionIdentityPending) {
       setSyncStatus("すでにこのキーで同期しています。切り替えは不要です。");
       return;
     }
@@ -27040,6 +27099,8 @@ function initWordsnapSync() {
     if (!syncServerAvailable() || (awaitingFirstWord && !syncRequestRoute().expectedSyncId)) {
       setActiveStep("settings", { scroll: true });
     } else {
+      // 止めている理由の案内は設定の中にしか無い。
+      if (confusionIdentityPending) setActiveStep("settings", { scroll: true });
       pullWordsnapState();
     }
   });
@@ -27098,7 +27159,9 @@ function readLocalUndoSnapshot() {
 function readUndoPrevious(value) {
   if (typeof value?.legacyId !== "string") return undefined;
   const credential = value.credential === null ? null : normalizeV2Credential(value.credential) || undefined;
-  return credential === undefined ? undefined : { credential, legacyId: value.legacyId };
+  if (credential === undefined) return undefined;
+  const switchMark = typeof value.switchMark === "string" ? { switchMark: value.switchMark } : {};
+  return { credential, legacyId: value.legacyId, ...switchMark };
 }
 
 // 再読込後も「その後に変わっていないか」を見られるよう、保存した指紋と提示時刻を読む
@@ -27341,13 +27404,23 @@ function applyUndoCredential(credential) {
   syncState.connected = Boolean(syncRequestRoute().expectedSyncId);
 }
 
+function putSyncSwitchMark(raw) {
+  try {
+    if (raw) localStorage.setItem(SYNC_SWITCH_KEY, raw);
+    else localStorage.removeItem(SYNC_SWITCH_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // 同期先を差し替えた後の、表示と送受信の再開。
 function resumeAfterUndoSyncSwitch() {
   renderV2CredentialUi();
   applySyncIdentityUi(syncRequestRoute());
   updateSyncBadge();
   if (syncRequestRoute().expectedSyncId) {
-    if (syncServerAvailable()) startSyncPolling();
+    if (syncServerAvailable() && !(typeof confusionIdentityPending !== "undefined" && confusionIdentityPending)) startSyncPolling();
     return;
   }
   awaitingFirstWord = true;
@@ -27359,25 +27432,40 @@ async function performUndoOnce() {
   const previous = undoPrevious;
   const switching = Boolean(previous) && previous.credential?.roomId !== readV2Credential()?.roomId;
   if (switching && !(await prepareUndoSyncSwitch(previous.credential))) return;
+  // 確認待ちで置き換えた控えは、単語と一緒に印と確認待ちも戻す（戻した単語を切り替え先へ送らない）。
+  const reverting = typeof previous?.switchMark === "string";
+  const otherRoom = switching || reverting; // 画面の内容は別の部屋のもの。その削除・改名・訳は当てない
   const restored = consolidateSameNameDecks(normalizeState(undoSnapshot));
   const remapDeck = buildDeckIdRemap((appState && appState.decks) || [], restored.decks);
-  reviveRestoredWords(restored, (!switching && appState?.deletions) || {}, remapDeck);
-  reviveRestoredDecks(restored, (!switching && appState?.deckDeletions) || {}, (!switching && appState?.decks) || []);
-  if (!switching) reviveRestoredMeanings(restored, appState);
+  reviveRestoredWords(restored, (!otherRoom && appState?.deletions) || {}, remapDeck);
+  reviveRestoredDecks(restored, (!otherRoom && appState?.deckDeletions) || {}, (!otherRoom && appState?.decks) || []);
+  if (!otherRoom) reviveRestoredMeanings(restored, appState);
   // 控えのあとに完全削除した、または同期で受け取った完全削除の記録を、取り消しで失わない。
-  restored.trashPurges = mergeTrashPurges([restored.trashPurges, switching ? {} : appState?.trashPurges], remapDeck, Date.now());
+  restored.trashPurges = mergeTrashPurges([restored.trashPurges, otherRoom ? {} : appState?.trashPurges], remapDeck, Date.now());
   restored.trash = restored.trash.filter((entry) => !(restored.trashPurges[trashKeyForWord(entry.word)] >= entry.deletedAt));
   // 端末への保存が済んだことを確かめてから「元に戻しました」と伝え、取り消しの控えを消す。
   // 保存領域が使えない端末では、従来はメモリ上だけ戻して成功と伝え、控えも消していたため、
   // 再読込で操作後の状態に戻り、やり直す手段も無かった。失敗したら戻す前の状態に返し、控えは残す。
   const before = appState;
   const joined = switching ? readV2Credential() : null;
+  const replacedSwitch = reverting
+    ? { mark: localStorage.getItem(SYNC_SWITCH_KEY), loaded: loadedSwitchTarget, connected: syncState.connected }
+    : null;
+  if (reverting && !putSyncSwitchMark(previous.switchMark)) {
+    if (switching) {
+      backupActiveV2Credential(joined);
+      resumeAfterUndoSyncSwitch();
+    }
+    setStatus("同期の設定を保存できないため、元に戻せませんでした。空き容量を確認して、もう一度「元に戻す」を押してください。");
+    return;
+  }
   if (switching) {
     stopSyncPolling();
     bumpSyncRequestGen();
     try {
       applyUndoCredential(previous.credential);
     } catch {
+      if (reverting) putSyncSwitchMark(replacedSwitch.mark);
       backupActiveV2Credential(joined);
       resumeAfterUndoSyncSwitch();
       setStatus("同期の設定を保存できないため、元に戻せませんでした。空き容量を確認して、もう一度「元に戻す」を押してください。");
@@ -27388,6 +27476,12 @@ async function performUndoOnce() {
     bumpSyncRequestGen();
     syncState.rev = 0;
     syncState.storageFull = null;
+  }
+  if (reverting) {
+    loadedSwitchTarget = ""; // 残すと、戻した単語の保存で印が消える
+    confusionIdentityPending = true;
+    stopSyncPolling();
+    syncState.connected = false;
   }
   if (switching) clearSavedList();
   appState = restored;
@@ -27417,6 +27511,13 @@ async function performUndoOnce() {
     if (switching) clearSavedList();
     appState = before;
     invalidatePersonalFactorCache();
+    if (reverting) {
+      putSyncSwitchMark(replacedSwitch.mark);
+      loadedSwitchTarget = replacedSwitch.loaded;
+      confusionIdentityPending = false;
+      syncState.connected = replacedSwitch.connected;
+      if (!switching) startSyncPolling();
+    }
     if (switching) resumeAfterUndoSyncSwitch();
     renderAll();
     setStatus(
@@ -27429,6 +27530,7 @@ async function performUndoOnce() {
   clearUndo(); // 使い終えた控えを消す
   renderAll();
   setStatus("元に戻しました。");
+  if (reverting) setSyncStatus(UNCONFIRMED_SWITCH_MESSAGE, "error");
   if (switching) {
     resumeAfterUndoSyncSwitch();
     setV2Status(syncRequestRoute().expectedSyncId
@@ -36048,7 +36150,7 @@ function confusionPartnersFor(store, wordId) {
 // 短いハッシュにする（暗号用途ではなく、キー名を分けるだけなので軽いFNV-1aで足りる）。
 // 識別が取れない（起動直後の未確定・取得に失敗）ときは null を返し、読み書きしない。
 // 個人キーの切り替え（adoptForeignSyncId）で、識別だけ先に変わり画面のデータがまだ前の利用者の
-// ままの間は true。この間は取り違えを読み書きしない（別の利用者の領域へ混ぜない）。
+// ままの間は true。この間は取り違えを読み書きせず、同期もしない（別の利用者の領域へ混ぜない）。
 // 切り替え先のデータへ差し替えたとき、元の識別へ戻したとき、または forcePullReplace で
 // いまの識別のサーバー内容に置き換えたときに、保留を解く。
 // 既知の制限（端末内の補助データなので許容）: 識別とデータがずれたまま再読み込みすると、前の利用者の
@@ -36056,6 +36158,7 @@ function confusionPartnersFor(store, wordId) {
 // 切り替えで保存に失敗して戻す処理の途中にも短い窓がある。どちらも最悪で「選択肢に紛らわしい語が
 // 1つ混ざる」だけで、学習データ（appState・同期）には影響しない。
 let confusionIdentityPending = false;
+const UNCONFIRMED_SWITCH_MESSAGE = "切り替え先を読み込めていないため、同期を止めています。この端末の単語は送っていません。ページを読み込み直して、もう一度お試しください。";
 
 function confusionStoreKey() {
   if (confusionIdentityPending) return null;

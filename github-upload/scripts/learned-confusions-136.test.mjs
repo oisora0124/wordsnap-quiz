@@ -703,7 +703,7 @@ test("個人キーの切り替えで識別だけ先に変わっている間は�
 
 test("配線: adoptForeignSyncId は識別を変える前に保留を立て、切り替え先を採用したらデータ差し替え後に外す", () => {
   const body = extractFunction("adoptForeignSyncId");
-  const raise = body.indexOf("confusionIdentityPending = true;");
+  const raise = body.indexOf("confusionIdentityPending = !joiningEmpty;");
   const change = body.indexOf("syncState.id = newId;");
   const replace = body.indexOf("appState = normalizeState(remote.state || defaultState());");
   const clear = body.indexOf("confusionIdentityPending = false;");
