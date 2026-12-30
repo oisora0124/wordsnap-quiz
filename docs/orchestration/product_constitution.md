@@ -34,7 +34,7 @@
 - 既存の localStorage キー、JSONバックアップ形式、`?w=` 個人リンク、D1のプレーン行。
 - 空・古い・不正な状態で、正常な最新状態を暗黙に上書きしない。
 - 破壊的操作（全削除・強制取得/送信・復元・キー再発行）は2段階確認＋チェックポイント。
-- root `index.html` と `github-upload/publish/index.html` は常に一致（`npm run sync:html`）。
+- `github-upload/publish/index.html` を変えたら `npm run sync:html` で `_headers` の CSP ハッシュと Service Worker の版を揃える。
 - 秘密（APIキー・個人キー・トークン）をHTML・JSONバックアップ・ログ・テストfixtureに入れない。
 
 ## LLMの使いどころ

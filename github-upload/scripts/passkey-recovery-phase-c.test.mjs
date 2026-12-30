@@ -1271,6 +1271,7 @@ function crossTabSandbox() {
     "let connectedSyncTarget = ''; let syncTargetHalted = false;",
     html.slice(storageStart, storageEnd + 4),
     extractFunction("pushWordsnapState"),
+    extractFunction("aiSecretNewerThan"),
     extractFunction("pullWordsnapState"),
   ]);
   return ctx;

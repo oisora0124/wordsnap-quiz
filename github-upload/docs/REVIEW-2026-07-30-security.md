@@ -80,14 +80,11 @@ Cloudflare 側のレート制限ルール（WAF / Rate Limiting Rules）で入�
 - `functions/api/wordsnap-state.js` の `consumeV2RateLimit`
 - `functions/api/feedback.js` の `ipBucket` 呼び出し2箇所
 
-**対処**: `rateLimitClientKey()` を各ファイルに置き、IPv6は `/64` へ丸めてから
-鍵にする。IPv4はそのまま使う（NAT配下の同居利用者を巻き込む範囲を広げないため）。
+**対処**: `rateLimitClientKey()` で IPv6 を `/64` へ丸めてから鍵にする。IPv4は
+そのまま使う（NAT配下の同居利用者を巻き込む範囲を広げないため）。
 `::` の省略記法と `::ffff:` のIPv4射影、ゾーンID（`%eth0`）も正しく扱う。
-
-**なぜ共有モジュールにしないか**: `functions/api/` に共有モジュールを置く構成に
-なっておらず、ビルド工程も無い。3ファイルへ同じ実装を置き、
-`scripts/rate-limit-key.test.mjs` が**3実装の出力が一致すること**を検査する
-（コピーのずれが最大のリスクなので、そこを直接固定した）。
+実装は `functions/api/wordsnap-state.js` の1つだけで、他の API はそこから
+import する（検査は `scripts/rate-limit-key.test.mjs`）。
 
 **残る限界**: 攻撃者が複数の `/64` を持つ場合は依然として回避できる。処理量そのものを
 抑えるなら、下の M1 と同じく Cloudflare 側の WAF / Rate Limiting Rules が本来の

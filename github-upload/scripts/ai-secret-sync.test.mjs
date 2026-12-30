@@ -54,6 +54,10 @@ const FUNCTIONS = [
   "aiKeyStorageKey",
   "aiKeysPersisted",
   "getAiKey",
+  "aiKeyTabStale",
+  "aiKeyUnknown",
+  "dateUndatedAiKeys",
+  "setAiKeysPersisted",
   "forgetGroqModel", // 1.0.122: setAiKey が Groq のモデル記憶を忘れる
   "setAiKey",
   "aiKeySyncEnabled",
@@ -80,6 +84,7 @@ const FUNCTIONS = [
   "aiSecretEnvelopeForPayload",
   "syncAiKeyFieldsFromStorage",
   "adoptAiSecretsFromState",
+  "aiSecretNewerThan",
   "buildSyncPayloadState",
 ];
 
@@ -1096,4 +1101,393 @@ test("同じ部屋のコードを貼り直すとき、未送信の変更があ�
   app.ctx.activateV2Credential = (credential) => { replaced = true; return credential; };
   await app.ctx.joinV2Room();
   assert.equal(replaced, true);
+});
+
+// ---- 部屋から消えた封筒の送り返し（実物の定期取得と採用を、複数台で回す） ------
+
+// 単語は term の和で合流する。封筒の採用は実物の syncRequest と同じく GET の応答を返す前。
+function makeRoom() {
+  const server = { rev: 1, state: { words: [], decks: [] }, puts: 0 };
+  const join = (options) => {
+    const app = makeApp(options);
+    const ctx = app.ctx;
+    Object.assign(ctx, {
+      syncState: { rev: 1, connected: true, dirtyGen: 0, syncedGen: 0 },
+      appState: { words: [], decks: [] },
+      scheduleSyncPush: () => { ctx.syncState.dirtyGen += 1; },
+      confusionIdentityPending: false,
+      normalizeState: (state) => state,
+      stateSignature: (state) => JSON.stringify(state.words.map((word) => word.term).sort()),
+      applyMergedRemoteState: (remote) => {
+        const added = remote.words.filter((word) => !ctx.appState.words.some((own) => own.term === word.term));
+        ctx.appState.words.push(...added);
+        return added.length > 0;
+      },
+      syncRequest: async () => {
+        const state = structuredClone(server.state);
+        await ctx.adoptAiSecretsFromState(state, ROOM_A);
+        return { stateRev: server.rev, state };
+      },
+      pushWordsnapState: async () => {
+        server.state = JSON.parse(JSON.stringify(ctx.buildSyncPayloadState()));
+        server.rev += 1;
+        server.puts += 1;
+        ctx.syncState.rev = server.rev;
+        ctx.syncState.syncedGen = ctx.syncState.dirtyGen;
+      },
+      markSyncedThrough: () => {},
+      setSyncStatus: () => {},
+      reserveSyncPush: () => {},
+      syncServerAvailable: () => true,
+      isStaleSyncError: () => false,
+    });
+    vm.runInContext(extractFunction("pullWordsnapState"), ctx);
+    app.setKey = async (provider, value, at) => {
+      app.setClock(at);
+      ctx.setAiKey(provider, value);
+      await ctx.refreshAiSecretEnvelope();
+    };
+    app.pull = () => ctx.pullWordsnapState({ silent: true });
+    // 1語足して、その端末が最初に送る
+    app.addWord = async (term) => {
+      ctx.appState.words.push({ term });
+      await ctx.pushWordsnapState();
+    };
+    return app;
+  };
+  // 保存が起きなくなるまで定期取得を回し、増えた保存の回数を返す
+  const settle = async (devices) => {
+    const before = server.puts;
+    for (let round = 0; round < 6; round += 1) {
+      const start = server.puts;
+      for (const device of devices) await device.pull();
+      if (server.puts === start) return server.puts - before;
+    }
+    assert.fail("封筒の送り返しが止まらない");
+  };
+  return { server, join, settle };
+}
+
+test("同期オフの端末が送って部屋から消えた封筒は、同期オンの端末が1回だけ送り返す", async () => {
+  const room = makeRoom();
+  const off = room.join({ syncOn: false });
+  const on = room.join();
+  await on.setKey("gemini", GEMINI, 1753500000000);
+  await off.addWord("apple");
+  assert.ok(!room.server.state.aiSecrets);
+  assert.equal(await room.settle([off, on]), 1);
+  assert.ok(room.server.state.aiSecrets, "封筒が戻ること");
+});
+
+test("2台・3台の通常の1変更は、同期オンでもオフでも保存が1回のまま", async () => {
+  for (const [count, syncOn] of [[2, true], [3, true], [2, false], [3, false]]) {
+    const room = makeRoom();
+    const devices = Array.from({ length: count }, () => room.join({ syncOn }));
+    if (syncOn) for (const device of devices) await device.setKey("gemini", GEMINI, 1753500000000);
+    await devices[0].addWord("apple");
+    await room.settle(devices);
+    assert.equal(room.server.puts, 1, `${count}台 syncOn=${syncOn}`);
+  }
+});
+
+test("両方が同期オンなら、値が違う・同じ・片方が消した、のどれでも送り合いは止まる", async () => {
+  const T = 1753500000000;
+  for (const [name, a, b, expected] of [
+    ["値が違う", ["gemini-a", T], ["gemini-b", T + 1], "gemini-b"],
+    ["値も時刻も同じ", [GEMINI, T], [GEMINI, T], GEMINI],
+    ["同じ時刻で値が違う", ["gemini-a", T], ["gemini-b", T], null],
+    ["片方が消した", [GEMINI, T], ["", T + 1], ""],
+  ]) {
+    const room = makeRoom();
+    const devices = [room.join(), room.join()];
+    await devices[0].setKey("gemini", a[0], a[1]);
+    if (!b[0]) await devices[1].setKey("gemini", GEMINI, T);
+    await devices[1].setKey("gemini", b[0], b[1]);
+    await devices[0].addWord("apple");
+    assert.ok(await room.settle(devices) <= 1, name);
+    assert.equal(await room.settle(devices), 0, name);
+    if (expected !== null) {
+      for (const device of devices) assert.equal(device.ctx.getAiKey("gemini"), expected, name);
+    }
+  }
+});
+
+test("同じ時刻を持つ2つのキーも、タブを開き直したら両方復元する", async () => {
+  const app = makeApp({ persist: false });
+  app.sessionStorage.setItem("wordsnap-ai-key:gemini", GEMINI);
+  app.sessionStorage.setItem("wordsnap-ai-key:groq", GROQ);
+  app.ctx.writeAiSecretStamps({ gemini: 1000, groq: 1000 });
+  const envelope = await app.ctx.sealAiSecrets(ROOM_A, VAULT_A, app.ctx.currentAiSecretKeySet());
+  app.sessionStorage.map.clear();
+  assert.equal(await app.ctx.adoptAiSecretsFromState({ aiSecrets: envelope }, ROOM_A), true);
+  assert.ok(app.ctx.getAiKey("gemini") === GEMINI && app.ctx.getAiKey("groq") === GROQ);
+});
+
+// localStorage を共有し、sessionStorage は別々の2タブ
+function twoTabs({ persist }) {
+  const a = makeApp({ persist });
+  const b = makeApp({ persist });
+  b.ctx.localStorage = a.localStorage;
+  a.setClock(1000);
+  b.setClock(2000);
+  a.ctx.setAiKey("gemini", GEMINI);
+  return { a, b };
+}
+
+test("別のタブで消したキーは、古いタブから送らず、使いも保存し直しもしない", () => {
+  const { a, b } = twoTabs({ persist: true });
+  b.ctx.setAiKey("gemini", "");
+  assert.ok(a.ctx.getAiKey("gemini") === "", "古いタブの値を使わない");
+  const keys = a.ctx.currentAiSecretKeySet();
+  assert.ok(keys.gemini.value === "" && keys.gemini.updatedAt === 2000, "削除をそのまま伝える");
+  a.ctx.setAiKeysPersisted(true);
+  assert.ok(!a.localStorage.getItem("wordsnap-ai-key:gemini"));
+});
+
+test("別のタブで替えたキーは、古いタブからも新しい方が送られる", () => {
+  const { a, b } = twoTabs({ persist: true });
+  b.ctx.setAiKey("gemini", GROQ);
+  assert.ok(a.ctx.currentAiSecretKeySet().gemini.value === GROQ);
+});
+
+test("端末に保存しない設定では、古いタブの値も空文字も送らない（手元の値は消さない）", () => {
+  const { a, b } = twoTabs({ persist: false });
+  b.ctx.setAiKey("gemini", GROQ);
+  assert.equal(a.ctx.currentAiSecretKeySet(), null);
+  assert.ok(a.ctx.getAiKey("gemini") === GEMINI);
+  assert.ok(b.ctx.currentAiSecretKeySet().gemini.value === GROQ);
+  // 古いタブで入れ直せば、そのタブの値が最新になる
+  a.setClock(3000);
+  a.ctx.setAiKey("gemini", GEMINI);
+  assert.ok(a.ctx.currentAiSecretKeySet().gemini.value === GEMINI);
+});
+
+test("別のタブでキーが変わったら、持っている封筒を作り直す配線がある", () => {
+  assert.match(html, /event\.key === AI_SECRET_STAMP_KEY\) void refreshAiSecretEnvelope\(\);/);
+});
+
+// ---- 2つのタブと「この端末に保存」 ------------------------------------------
+
+// localStorage（とスタンプ）を共有し、sessionStorage だけが別の2タブ
+function sharedTabs(options) {
+  const a = makeApp(options);
+  const b = makeApp(options);
+  b.ctx.localStorage = a.localStorage;
+  const at = (t) => {
+    a.setClock(t);
+    b.setClock(t);
+  };
+  return { a, b, at };
+}
+
+test("別のタブで同じキーを入れ直した後に「端末に保存」をオンにしても、キーを失わない", () => {
+  const { a, b, at } = sharedTabs({ persist: false, syncOn: false });
+  at(1000);
+  a.ctx.setAiKey("gemini", GEMINI);
+  at(2000);
+  b.ctx.setAiKey("gemini", GEMINI);
+  a.ctx.setAiKeysPersisted(true);
+  a.sessionStorage.map.clear(); // 開き直し
+  assert.equal(a.ctx.getAiKey("gemini"), GEMINI);
+});
+
+test("別のタブで替えたキーは、同じ時刻の封筒で採用し直し、部屋から消さない", async () => {
+  const { a, b, at } = sharedTabs({ persist: false });
+  at(1000);
+  a.ctx.setAiKey("gemini", "K1");
+  at(2000);
+  b.ctx.setAiKey("gemini", "K2");
+  const envelope = await b.ctx.sealAiSecrets(ROOM_A, VAULT_A, b.ctx.currentAiSecretKeySet());
+  assert.equal(await a.ctx.adoptAiSecretsFromState({ aiSecrets: envelope }, ROOM_A), true);
+  assert.equal(a.ctx.getAiKey("gemini"), "K2");
+  const opened = await a.ctx.openAiSecrets(ROOM_A, VAULT_A, a.ctx.buildSyncPayloadState().aiSecrets);
+  assert.equal(opened.keys.gemini.value, "K2");
+});
+
+test("「端末に保存」をオフにしたタブも、後で別のタブが替えたら古い値を送らない", () => {
+  const { a, b, at } = sharedTabs();
+  at(1000);
+  b.ctx.setAiKey("gemini", "K1");
+  a.ctx.setAiKeysPersisted(false); // a は開いたばかりで、値は端末の控えだけ
+  at(2000);
+  b.ctx.setAiKey("gemini", "K2");
+  assert.equal(a.ctx.currentAiSecretKeySet(), null);
+});
+
+test("同じ値を入れ直しただけのタブも、後で別のタブが替えたら古い値に戻らない", () => {
+  const { a, b, at } = sharedTabs();
+  at(1000);
+  b.ctx.setAiKey("gemini", "K1");
+  a.ctx.setAiKey("gemini", "K1");
+  at(2000);
+  b.ctx.setAiKey("gemini", "K2");
+  assert.equal(a.ctx.getAiKey("gemini"), "K2");
+});
+
+test("別のタブで消したキーは、「端末に保存」を切り替えても復活しない", () => {
+  const { a, b, at } = sharedTabs();
+  at(1000);
+  a.ctx.setAiKey("gemini", GEMINI);
+  at(2000);
+  b.ctx.setAiKey("gemini", "");
+  a.ctx.setAiKeysPersisted(true);
+  assert.equal(a.ctx.getAiKey("gemini"), "");
+  a.ctx.setAiKeysPersisted(false);
+  assert.equal(a.ctx.getAiKey("gemini"), "");
+  a.ctx.setAiKeysPersisted(true);
+  assert.equal(a.ctx.getAiKey("gemini"), "");
+});
+
+test("時刻を持たないタブ（1.9.0）が書いた値は、「端末に保存」を切り替えても失わない", () => {
+  const app = makeApp({ persist: false });
+  app.sessionStorage.setItem("wordsnap-ai-key:gemini", GEMINI);
+  app.ctx.writeAiSecretStamps({ gemini: 2000, groq: 0 });
+  app.ctx.setAiKeysPersisted(true);
+  app.ctx.setAiKeysPersisted(false);
+  assert.equal(app.ctx.getAiKey("gemini"), GEMINI);
+});
+
+test("同期で受け取ったキーは、別のタブで替えた後に古い値のまま送らない", async () => {
+  const { a, b, at } = sharedTabs({ persist: false });
+  const envelope = await envelopeFrom({ gemini: { value: "K1", updatedAt: 1000 } });
+  at(1500);
+  await a.ctx.adoptAiSecretsFromState({ aiSecrets: envelope }, ROOM_A);
+  at(2000);
+  b.ctx.setAiKey("gemini", "K2");
+  assert.equal(a.ctx.currentAiSecretKeySet(), null);
+});
+
+// ---- 古いタブ・時刻の無い値・提供元ごとの送り返し ---------------------------
+
+test("端末に保存しない設定でも、別のタブで消したキーは、同じ時刻の封筒を受け取ったら古いタブからも消える", async () => {
+  const { a, b, at } = sharedTabs({ persist: false });
+  at(1000);
+  a.ctx.setAiKey("gemini", GEMINI);
+  b.ctx.setAiKey("gemini", GEMINI);
+  at(2000);
+  a.ctx.setAiKey("gemini", "");
+  const envelope = await a.ctx.sealAiSecrets(ROOM_A, VAULT_A, a.ctx.currentAiSecretKeySet());
+  assert.equal(await b.ctx.adoptAiSecretsFromState({ aiSecrets: envelope }, ROOM_A), true);
+  assert.ok(b.ctx.getAiKey("gemini") === "");
+});
+
+test("時刻の無い 1.9.0 の値は、同じ時刻の封筒の値に替える。封筒の削除や、端末の控えと同じ値では替えない", async () => {
+  const tab = (persist) => {
+    const app = makeApp({ persist });
+    app.sessionStorage.setItem("wordsnap-ai-key:gemini", "K1");
+    if (persist) app.localStorage.setItem("wordsnap-ai-key:gemini", "K1");
+    app.ctx.writeAiSecretStamps({ gemini: 2000, groq: 0 });
+    return app;
+  };
+  for (const [persist, value, expected] of [[false, "K2", "K2"], [false, "", "K1"], [true, "K2", "K1"]]) {
+    const app = tab(persist);
+    const envelope = await envelopeFrom({ gemini: { value, updatedAt: 2000 } });
+    await app.ctx.adoptAiSecretsFromState({ aiSecrets: envelope }, ROOM_A);
+    assert.equal(app.ctx.getAiKey("gemini"), expected);
+  }
+});
+
+test("時刻の無い 1.9.0 の値は、別のタブがキーを替えたら送らない。替わっていない提供元はそのまま", () => {
+  const app = makeApp({ persist: false });
+  app.sessionStorage.setItem("wordsnap-ai-key:gemini", "K1");
+  app.sessionStorage.setItem("wordsnap-ai-key:groq", "Q1");
+  app.ctx.writeAiSecretStamps({ gemini: 2000, groq: 1000 });
+  app.ctx.dateUndatedAiKeys(JSON.stringify({ gemini: 1000, groq: 1000 }));
+  assert.deepEqual(Object.keys(app.ctx.currentAiSecretKeySet()), ["groq"]);
+  assert.equal(app.ctx.getAiKey("gemini"), "K1", "手元からは消さない");
+  assert.match(html, /event\.key === AI_SECRET_STAMP_KEY\) dateUndatedAiKeys\(event\.oldValue\);/);
+});
+
+test("端末に保存しない設定で開き直したタブは、封筒の無い部屋へ「削除」を送らない", async () => {
+  const room = makeRoom();
+  const device = room.join({ persist: false });
+  await device.setKey("gemini", GEMINI, 1753500000000);
+  device.sessionStorage.map.clear();
+  device.ctx.clearAiSecretEnvelopeCache();
+  room.server.rev += 1;
+  assert.equal(await room.settle([device]), 0);
+  assert.ok(!room.server.state.aiSecrets);
+});
+
+test("別々の提供元のキーを変えた・消した端末どうしは、両方の変更が届き、送り合いは止まる", async () => {
+  const T = 1753500000000;
+  for (const value of ["gemini-new", ""]) {
+    for (const count of [2, 3]) {
+      const room = makeRoom();
+      const devices = Array.from({ length: count }, () => room.join());
+      for (const device of devices) {
+        await device.setKey("gemini", GEMINI, T);
+        await device.setKey("groq", GROQ, T);
+      }
+      await devices[0].setKey("gemini", value, T + 100); // 送る前に再読み込みした端末
+      devices[0].ctx.clearAiSecretEnvelopeCache();
+      await devices[1].setKey("groq", "groq-new", T + 200);
+      await devices[1].addWord("apple");
+      assert.equal(await room.settle(devices), 1, `${count}台`);
+      assert.equal(await room.settle(devices), 0);
+      for (const device of devices) {
+        assert.equal(device.ctx.getAiKey("gemini"), value);
+        assert.equal(device.ctx.getAiKey("groq"), "groq-new");
+      }
+    }
+  }
+});
+
+test("封筒全体の時刻が手元と同じでも、足りない提供元があれば送る", async () => {
+  const room = makeRoom();
+  const device = room.join();
+  await device.setKey("gemini", GEMINI, 1000);
+  await device.setKey("groq", GROQ, 1000);
+  room.server.state.aiSecrets = await envelopeFrom({ groq: { value: GROQ, updatedAt: 1000 } });
+  room.server.rev += 1;
+  assert.equal(await room.settle([device]), 1);
+  const opened = await device.ctx.openAiSecrets(ROOM_A, VAULT_A, room.server.state.aiSecrets);
+  assert.deepEqual(Object.keys(opened.keys), ["gemini", "groq"]);
+});
+
+test("PUT の 409 で手元だけ新しい提供元が分かったときは、印だけ付けて送信を二重に予約しない", async () => {
+  const app = makeApp();
+  app.setClock(1000);
+  app.ctx.setAiKey("gemini", GEMINI);
+  app.setClock(3000);
+  await app.ctx.refreshAiSecretEnvelope();
+  Object.assign(app.ctx.syncState, { pushing: true, dirtyGen: 5, syncedGen: 5 });
+  const before = app.pushes.length;
+  const envelope = await envelopeFrom({ groq: { value: GROQ, updatedAt: 2000 } });
+  await app.ctx.adoptAiSecretsFromState({ aiSecrets: envelope }, ROOM_A);
+  assert.equal(app.pushes.length, before);
+  assert.equal(app.ctx.syncState.aiSecretDirtyGen, 6);
+});
+
+test("別々の提供元を替えた2台が、送る前にタブを閉じて値を失っても、送り合いは止まる", async () => {
+  const T = 1753500000000;
+  const room = makeRoom();
+  const devices = [room.join({ persist: false }), room.join({ persist: false })];
+  for (const device of devices) {
+    await device.setKey("gemini", GEMINI, T);
+    await device.setKey("groq", GROQ, T);
+  }
+  await devices[0].addWord("apple");
+  await room.settle(devices);
+  for (const [device, id] of [[devices[0], "gemini"], [devices[1], "groq"]]) {
+    device.ctx.writeAiSecretStamps({ ...device.ctx.readAiSecretStamps(), [id]: T + 100 }); // 時刻だけ端末に残る
+    device.sessionStorage.map.clear();
+    device.ctx.clearAiSecretEnvelopeCache();
+    device.ctx.syncState.rev = 0;
+  }
+  for (const device of devices) await device.pull();
+  await devices[0].addWord("banana");
+  await room.settle(devices); // 止まらなければここで失敗する
+  assert.equal(await room.settle(devices), 0);
+});
+
+test("開き直して値が空のタブで「端末に保存」を切り替えても、「削除」として送らない", () => {
+  for (const syncOn of [true, false]) {
+    const app = makeApp({ persist: false, syncOn });
+    app.ctx.writeAiSecretStamps({ gemini: 2000, groq: 0 });
+    for (const on of [true, false]) {
+      app.ctx.setAiKeysPersisted(on);
+      assert.equal(app.ctx.currentAiSecretKeySet(), null, `同期${syncOn} 保存${on}`);
+    }
+  }
 });

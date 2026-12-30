@@ -159,3 +159,64 @@ test("設定の説明と起動: 保存先の文言は同期ONの場合に触れ�
   assert.match(html, /キーは<strong>既定ではこの端末のブラウザにだけ<\/strong>保存され[^<]*（下の「APIキーも他の端末と同期する」をオンにした場合だけ、暗号化して自分の端末どうしで同期します）/);
   assert.match(html, /for \(const init of \[initTheme, initSettingsAccordionState, initQuizSetupDisclosure, initSettings, initContextGenSettings\]\) \{\s*try \{\s*init\(\);\s*\} catch \{/);
 });
+
+function discoverySandbox(respond) {
+  const storage = {};
+  const calls = [];
+  const sandbox = {
+    localStorage: { getItem: (k) => (k in storage ? storage[k] : null), setItem: (k, v) => { storage[k] = String(v); }, removeItem: (k) => { delete storage[k]; } },
+    shortKeyFingerprint: () => "fp",
+    fetch: async () => { calls.push(1); return respond(calls.length); },
+  };
+  new Script(
+    [
+      extractConst("GEMINI_MODELS"),
+      extractConst("GEMINI_MODEL_DISCOVERY_FAILURE_KEY"),
+      extractConst("GEMINI_MODEL_DISCOVERY_BACKOFF_MS"),
+      "const geminiModelDiscoveryFailures = new Map();",
+      "const geminiModelDiscoveryInflight = new Map();",
+      "const geminiUnavailableModels = new Map();",
+      "const rememberGeminiModel = () => {};",
+      extractFunction("contextGenerationError"),
+      extractFunction("rememberedGeminiModelDiscoveryFailure"),
+      extractFunction("rememberGeminiModelDiscoveryFailure"),
+      extractFunction("clearGeminiModelDiscoveryFailure"),
+      "async " + extractFunction("discoverGeminiModel"),
+      "globalThis.__d = discoverGeminiModel;",
+    ].join("\n\n"),
+  ).runInNewContext(sandbox);
+  return { discover: sandbox.__d, calls, storage };
+}
+
+test("Gemini: 一覧GETの429・5xx・通信断は、覚えた失敗の2回目も一時的な失敗のまま", async () => {
+  for (const [status, message] of [[503, "The service is currently unavailable."], [429, "Resource has been exhausted (e.g. check quota)."], [500, "Internal error"]]) {
+    const d = discoverySandbox(() => ({ ok: false, status, json: async () => ({ error: { message } }) }));
+    await assert.rejects(d.discover("k"), (e) => e.transient === true);
+    await assert.rejects(d.discover("k"), (e) => e.transient === true && e.message === message);
+    assert.equal(d.calls.length, 1);
+  }
+  const offline = discoverySandbox(() => { throw new TypeError("Failed to fetch"); });
+  await assert.rejects(offline.discover("k"));
+  await assert.rejects(offline.discover("k"), (e) => e.transient === true);
+  const invalid = discoverySandbox(() => ({ ok: false, status: 400, json: async () => ({ error: { message: "API key not valid." } }) }));
+  await assert.rejects(invalid.discover("k"), (e) => e.transient === false);
+  await assert.rejects(invalid.discover("k"), (e) => e.transient === false);
+});
+
+test("Gemini: 一覧GETの時間切れは一時的な失敗として覚え、語ごとに取得し直さない", async () => {
+  const d = discoverySandbox(() => { throw new DOMException("timeout", "TimeoutError"); });
+  await assert.rejects(d.discover("k"), (e) => e.name === "TimeoutError");
+  await assert.rejects(d.discover("k"), (e) => e.transient === true);
+  assert.equal(d.calls.length, 1);
+  assert.match(extractFunction("generateContextWithAI"), /controller\.abort\(new DOMException\("timeout", "TimeoutError"\)\)/, "時間切れを中断と区別する配線");
+});
+
+test("Gemini: 利用者の中断は失敗として覚えず、押し直すとすぐ通信し直す", async () => {
+  const d = discoverySandbox((n) => {
+    if (n === 1) throw Object.assign(new Error("This operation was aborted"), { name: "AbortError" });
+    return { ok: true, status: 200, json: async () => ({ models: [{ name: "models/gemini-3.8-flash" }] }) };
+  });
+  await assert.rejects(d.discover("k"), (e) => e.name === "AbortError");
+  assert.deepEqual(Object.keys(d.storage), []);
+  assert.equal(await d.discover("k"), "gemini-3.8-flash");
+});

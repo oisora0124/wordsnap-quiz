@@ -242,6 +242,22 @@ test("AI抽出と端末内OCRは同時に走らせない。AI抽出は想定外�
   assert.match(ai, /finally \{[\s\S]*?if \(canvas\) releaseTemporaryCanvas\(canvas\);/);
 });
 
+test("AI抽出: APIキー未設定なら案内を出して外部AI設定を開く", async () => {
+  const body = extractHandlerBody('elements.aiOcrButton.addEventListener("click", async () => {');
+  const sandbox = { status: "", calls: [] };
+  new Script([
+    "const AI_PROVIDERS = [{ id: 'gemini' }]; const getAiKey = () => '';",
+    "let aiExtractAbort = null; const editorImg = {};",
+    "const elements = { openAiSettingsFromOcr: { click: () => { calls.push('open'); } } };",
+    "const document = { querySelector: () => null };",
+    "function setStatus(text) { status = text; calls.push('status'); }",
+    `globalThis.run = async () => ${body};`,
+  ].join("\n")).runInNewContext(sandbox);
+  await sandbox.run();
+  assert.equal(sandbox.calls.join(), "open,status"); // 案内はタブを移った後に出す
+  assert.match(sandbox.status, /APIキー/);
+});
+
 // ============================================================================
 // 3. 候補の保存（待っている間の編集）
 // ============================================================================

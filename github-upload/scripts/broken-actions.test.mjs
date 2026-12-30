@@ -326,20 +326,20 @@ test("同期先を保存できないときは、同期を始めず、切り替�
 });
 
 // 接続の実コードを、同じ内容を返すサーバーに対して動かす
-async function reconcile(name, { duringGet, aiSecretDirtyGen = 0 } = {}) {
+async function reconcile(name, { duringGet, aiSecretDirtyGen = 0, confusionIdentityPending = false } = {}) {
   const syncState = { id: "ws_x", rev: 1, dirtyGen: 2, syncedGen: 0, persistEditGen: 2, syncedEditGen: 0, requestGen: 0, connected: true, aiSecretDirtyGen };
   const ctx = {
-    syncState, appState: { words: [] }, SYNC_ID_KEY: "k", localStorage: { setItem() {} },
+    syncState, confusionIdentityPending, appState: { words: [] }, SYNC_ID_KEY: "k", localStorage: { setItem() {} },
     elements: { syncIdInput: { value: "ws_x" } },
     syncTargetChangedElsewhere: () => false,
     syncRequestRoute: () => ({ isV2Native: name === "connectV2NativeSync", expectedSyncId: "ws_x", legacyId: "ws_x" }),
     syncServerAvailable: () => true, cleanSyncId: String, storeSyncId: () => true,
-    setSyncBusy() {}, setSyncStatus() {}, startSyncPolling() {}, recordVerifiedSync() {},
+    setSyncBusy() {}, setSyncStatus() {}, startSyncPolling() { ctx.polls = (ctx.polls || 0) + 1; }, recordVerifiedSync() {},
     syncRequest: async () => { duringGet?.(syncState); return { stateRev: 1, state: {} }; },
     stateSignature: () => "same", normalizeState: (v) => v, mergeAppStates: (a) => a, applyMergedRemoteState: () => false,
     isStaleSyncError: () => false,
   };
-  run(ctx, fn("markSyncedThrough"), fn(name), fn("hasUnsentSyncChanges"));
+  run(ctx, fn("markSyncedThrough"), fn("aiSecretNewerThan"), fn(name), fn("hasUnsentSyncChanges"));
   await ctx[name]();
   return ctx;
 }
@@ -360,15 +360,31 @@ test("オンラインに戻ったら、取得に失敗しても定期取得を�
     [true, null, false, 1], [false, null, false, 1], [true, {}, false, 0], [true, null, true, 0], [true, null, false, 0, true],
   ]) {
     let started = 0;
+    let traffic = 0;
     const ctx = {
       syncState: { connected: false, adoptInFlight }, confusionIdentityPending,
       startSyncForFirstWord() {}, syncRequestRoute: () => ({ expectedSyncId: "ws_a" }), syncServerAvailable: () => true,
-      pullWordsnapState: async () => { ctx.syncState.connected = connected; return true; },
-      pushWordsnapState: async () => {}, updateSyncBadge() {},
+      pullWordsnapState: async () => { traffic += 1; ctx.syncState.connected = connected; return true; },
+      pushWordsnapState: async () => { traffic += 1; }, updateSyncBadge() {},
       syncTargetChangedElsewhere: () => elsewhere, startSyncPolling: () => { started += 1; },
     };
     run(ctx, src, "globalThis.go = syncOnReconnect;");
     await ctx.go();
     assert.equal(started, expected, JSON.stringify([connected, adoptInFlight, elsewhere]));
+    if (confusionIdentityPending) assert.equal(traffic, 0, "持ち主が未確認の間は取得も送信もしない");
   }
+});
+
+test("起動時の接続に失敗しても定期取得を始める（持ち主が未確認の間は始めない）", async () => {
+  for (const name of ["connectV2NativeSync", "connectWordsnapSync"]) {
+    const fail = () => { throw new Error("500"); };
+    assert.equal((await reconcile(name, { duringGet: fail })).polls, 1, name);
+    assert.equal((await reconcile(name, { duringGet: fail, confusionIdentityPending: true })).polls, undefined, name);
+  }
+});
+
+test("端末を揃える手順は、余分な単語を出てきた端末で削除するよう案内する", () => {
+  assert.match(html, /余分な単語は、出てきた端末で選んで削除してください（削除は全端末に伝わります）/);
+  assert.doesNotMatch(html, /②もう一方の端末で「他の端末に合わせる」/);
+  assert.doesNotMatch(fn("forcePushOverwrite"), /「他の端末に合わせる」を押して|と他の端末の内容を上書き/);
 });

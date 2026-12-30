@@ -16,7 +16,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const API_URL = "https://wordbank.example/api/telemetry";
 
 class FakeD1 {
-  constructor({ telemetryTableExists = true, rateLimitsTableExists = true, pruneFails = false } = {}) {
+  constructor({ telemetryTableExists = true, rateLimitsTableExists = true, pruneFails = false, sizeAfter } = {}) {
+    this.sizeAfter = sizeAfter; // 読み取り結果の meta.size_after（未指定は大きさが取れない環境）
     this.telemetryTableExists = telemetryTableExists;
     this.rateLimitsTableExists = rateLimitsTableExists;
     // 掃除だけを失敗させる。テーブルごと消すと INSERT も落ちてしまい、
@@ -38,12 +39,13 @@ class FakeD1 {
         this.args = args;
         return this;
       },
-      async first() {
+      async all() {
         if (!/^SELECT window_start, count FROM rate_limits /i.test(this.sql)) {
           throw new Error(`unexpected first sql: ${this.sql}`);
         }
         if (!self.rateLimitsTableExists) throw new Error("no such table: rate_limits");
-        return self.rateLimits.get(this.args[0]) || null;
+        const row = self.rateLimits.get(this.args[0]);
+        return { results: row ? [row] : [], meta: { size_after: self.sizeAfter } };
       },
       async run() {
         if (/^INSERT INTO rate_limits /i.test(this.sql)) {
@@ -313,6 +315,18 @@ test("the 61st request from one IP is rate limited with 429", async () => {
   assert.equal(db.inserted.length, 60);
 });
 
+test("多数の /64 から送っても、全体で1日500回を超えたら 429 で止まる", async () => {
+  const db = new FakeD1();
+  const send = (i) => post(db, { events: [{ kind: "usage", name: "quiz-answer" }] }, { ip: `2001:db8:0:${i.toString(16)}::1` });
+  for (let i = 0; i < 500; i += 1) assert.equal((await send(i)).response.status, 200, `${i}回目`);
+  const { response, data } = await send(500);
+  assert.equal(response.status, 429);
+  assert.equal(data.code, "rate-limited");
+  assert.equal(db.inserted.length, 500);
+  // 止めた分で回線ごとの枠は減らさない
+  assert.equal(db.rateLimits.has("telemetry:2001:db8:0:1f4::/64"), false);
+});
+
 test("a missing rate_limits table fails open and still stores telemetry", async () => {
   const db = new FakeD1({ rateLimitsTableExists: false });
   const { response, data } = await post(db, {
@@ -321,6 +335,20 @@ test("a missing rate_limits table fails open and still stores telemetry", async 
   assert.equal(response.status, 200);
   assert.deepEqual(data, { ok: true });
   assert.equal(db.inserted.length, 1);
+});
+
+test("DB が 300MB 以上なら何も書かずに断り、手前なら受け付ける", async () => {
+  const limit = 300 * 1024 * 1024;
+  const events = [{ kind: "usage", name: "ocr-run" }];
+  const full = new FakeD1({ sizeAfter: limit });
+  assert.equal((await post(full, { events })).response.status, 429);
+  assert.equal(full.inserted.length, 0);
+  assert.equal(full.rateLimits.size, 0);
+  assert.equal(full.telemetryPrunes.length, 1); // 止めている間も期限切れは消す
+
+  const room = new FakeD1({ sizeAfter: limit - 1 });
+  assert.equal((await post(room, { events })).response.status, 200);
+  assert.equal(room.inserted.length, 1);
 });
 
 test("GET has no read path and never touches D1", async () => {

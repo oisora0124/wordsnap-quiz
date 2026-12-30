@@ -1,34 +1,3 @@
-// レート制限のキーに使う送信元の識別子。
-//
-// CF-Connecting-IP をそのまま使うと、IPv6では回避できてしまう。IPv6は1契約者に
-// /64（アドレス2^64個）が割り当たるのが普通で、アドレスを1つずらすだけで別人として
-// 扱われる。IPv4なら効く上限が、IPv6では素通りする。
-//
-// そこでIPv6は /64（先頭4ハクステット）へ丸めてから鍵にする。実運用の割当単位に
-// 合わせることで、同一契約者からの試行を1つのバケツにまとめられる。
-// IPv4はそのまま使う（NAT配下の同居利用者を巻き込む範囲を広げないため）。
-//
-// 「::」の省略記法があるので、素朴に ":" で切ると桁数を取り違える。展開してから丸める。
-export function rateLimitClientKey(rawIp) {
-  const ip = String(rawIp || "").trim().toLowerCase();
-  if (!ip) return "unknown";
-  if (!ip.includes(":")) return ip; // IPv4 かそれ以外はそのまま
-  // IPv4射影アドレス（::ffff:203.0.113.1）は末尾のIPv4として扱う
-  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(ip);
-  if (mapped) return mapped[1];
-  const zoneless = ip.split("%")[0];
-  const [head, tail = ""] = zoneless.split("::");
-  const headParts = head ? head.split(":").filter(Boolean) : [];
-  const tailParts = tail ? tail.split(":").filter(Boolean) : [];
-  if (headParts.length + tailParts.length > 8) return ip; // 壊れた入力はそのまま
-  const fill = zoneless.includes("::") ? 8 - headParts.length - tailParts.length : 0;
-  if (fill < 0) return ip;
-  const full = [...headParts, ...Array(fill).fill("0"), ...tailParts];
-  if (full.length !== 8) return ip;
-  // /64 = 先頭4ハクステット。桁を揃えて表記ゆれ（0 と 0000）を吸収する。
-  return full.slice(0, 4).map((h) => h.replace(/^0+(?=.)/, "")).join(":") + "::/64";
-}
-
 // WordBank の匿名利用統計・エラー情報を受け取る Pages Function（書き込み専用）。
 //
 // 契約:
@@ -38,6 +7,8 @@ export function rateLimitClientKey(rawIp) {
 //
 // 読み取り用エンドポイントは意図的に作らない。保存行にはIP・UAを含めず、
 // 開発者が D1 の SQL を直接実行した場合だけ閲覧できる。
+
+import { isSameOriginRequest, rateLimitClientKey, readBodyCapped } from "./wordsnap-state.js";
 
 const HEADERS = {
   "content-type": "application/json; charset=utf-8",
@@ -53,7 +24,11 @@ const MAX_DETAIL = 600;
 const MAX_APP_REV = 40;
 const KINDS = new Set(["usage", "error"]);
 const RATE_LIMIT = 60;
+// /64 を変えながら送られても共有 D1 が埋まらないように、全体にも上限を掛ける。
+const GLOBAL_RATE_LIMIT = 500;
 const RATE_WINDOW_MS = 24 * 60 * 60 * 1000;
+// 回数の上限内でも日を重ねると共有 D1 が埋まるので、新しい部屋を断る 400MB より手前で統計を止める。
+const STORAGE_STOP_BYTES = 300 * 1024 * 1024;
 // wv_ はAIキー暗号化同期のvault key。封筒の復号鍵そのものなので、
 // 万一エラー文へ混ざっても保存・表示されないよう伏せる対象に含める。
 // wa_ はアカウントID。
@@ -141,60 +116,6 @@ function isJsonContentType(value) {
   return essence === "application/json";
 }
 
-// クロスサイトからの書き込みを止める二重目の防御。
-// POSTでは主要ブラウザが必ず Origin を送るため、付いていて自分のオリジンと
-// 違えば拒否する。Origin が無いクライアント（curl等の非ブラウザ）は
-// CSRFの担い手にならないので通す。Sec-Fetch-Site は付いていれば併せて見る。
-function isSameOriginRequest(request) {
-  const site = request.headers.get("Sec-Fetch-Site");
-  if (site && site !== "same-origin" && site !== "none") return false;
-  const origin = request.headers.get("Origin");
-  if (!origin) return true;
-  try {
-    return new URL(origin).origin === new URL(request.url).origin;
-  } catch {
-    return false; // 解釈できない Origin は信用しない
-  }
-}
-
-async function readBodyCapped(request, maxBytes) {
-  if (!request.body) {
-    const text = await request.text();
-    if (text.length > maxBytes) {
-      const error = new Error("payload too large");
-      error.tooLarge = true;
-      throw error;
-    }
-    return text;
-  }
-  const reader = request.body.getReader();
-  const chunks = [];
-  let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      try {
-        await reader.cancel();
-      } catch {
-        // 読み取り中断の失敗は無視し、上限超過として処理を終える。
-      }
-      const error = new Error("payload too large");
-      error.tooLarge = true;
-      throw error;
-    }
-    chunks.push(value);
-  }
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(merged);
-}
-
 // 匿名統計の保持期限。障害の傾向を追うには十分な長さを取る。
 // これより短くしても得られる容量はわずかで、失う情報のほうが大きい。
 export const TELEMETRY_TTL_MS = 180 * 24 * 60 * 60 * 1000;
@@ -242,37 +163,49 @@ async function consumeTelemetryRateLimit(db, request) {
   const rateLimitKey = `telemetry:${ip}`;
   const now = Date.now();
   try {
-    const current = await db
-      .prepare("SELECT window_start, count FROM rate_limits WHERE rl_key = ?")
-      .bind(rateLimitKey)
-      .first();
-    const expired = !current || now >= Number(current.window_start) + RATE_WINDOW_MS;
-    if (!expired && Number(current.count) >= RATE_LIMIT) return true;
+    const rules = [[rateLimitKey, RATE_LIMIT], ["telemetry:all", GLOBAL_RATE_LIMIT]];
+    // 先に両方を読む。片方だけ消費して他方で止まると、保存していないのに枠が減る。
+    let expired = false;
+    for (const [key, limit] of rules) {
+      const { results, meta } = await db
+        .prepare("SELECT window_start, count FROM rate_limits WHERE rl_key = ?")
+        .bind(key)
+        .all(); // first() は meta（DB の大きさ）を返さない
+      // size_after が無い環境では通す。
+      if (Number(meta?.size_after) >= STORAGE_STOP_BYTES) {
+        await pruneOldTelemetry(db, now); // 止めている間も期限切れは消す。消さないと自力で再開できない
+        return true;
+      }
+      const current = results[0];
+      const ended = !current || now >= Number(current.window_start) + RATE_WINDOW_MS;
+      if (!ended && Number(current.count) >= limit) return true;
+      if (key === rateLimitKey) expired = ended;
+    }
 
     const expiryCutoff = now - RATE_WINDOW_MS;
-    const result = await db
-      .prepare(
-        `INSERT INTO rate_limits (rl_key, window_start, count) VALUES (?, ?, 1)
-         ON CONFLICT(rl_key) DO UPDATE SET
-           window_start = CASE
-             WHEN rate_limits.window_start <= ? THEN excluded.window_start
-             ELSE rate_limits.window_start
-           END,
-           count = CASE
-             WHEN rate_limits.window_start <= ? THEN 1
-             ELSE rate_limits.count + 1
-           END
-         WHERE rate_limits.window_start <= ? OR rate_limits.count < ?`,
-      )
-      .bind(
-        rateLimitKey,
-        now,
-        expiryCutoff,
-        expiryCutoff,
-        expiryCutoff,
-        RATE_LIMIT,
-      )
-      .run();
+    let blocked = false;
+    for (const [key, limit] of rules) {
+      const result = await db
+        .prepare(
+          `INSERT INTO rate_limits (rl_key, window_start, count) VALUES (?, ?, 1)
+           ON CONFLICT(rl_key) DO UPDATE SET
+             window_start = CASE
+               WHEN rate_limits.window_start <= ? THEN excluded.window_start
+               ELSE rate_limits.window_start
+             END,
+             count = CASE
+               WHEN rate_limits.window_start <= ? THEN 1
+               ELSE rate_limits.count + 1
+             END
+           WHERE rate_limits.window_start <= ? OR rate_limits.count < ?`,
+        )
+        .bind(key, now, expiryCutoff, expiryCutoff, expiryCutoff, limit)
+        .run();
+      if (Number(result?.meta?.changes) === 0) {
+        blocked = true;
+        break;
+      }
+    }
     // 窓が明けた行はもう上限判定に使われないが、IP単位のキーなので放置すると
     // 行が増え続ける（IPv6は端末側で無尽蔵に変えられるため、意図的に膨らませられる）。
     // 掃除するのは自分の窓が明けたときだけ＝IPごとに高々1窓に1回。
@@ -295,7 +228,7 @@ async function consumeTelemetryRateLimit(db, request) {
       //（休眠を理由に消すと、久しぶりに再開する人の復元経路を壊す）。
       await pruneOldTelemetry(db, now);
     }
-    return Number(result?.meta?.changes) === 0;
+    return blocked;
   } catch {
     return false;
   }

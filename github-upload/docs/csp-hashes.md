@@ -7,7 +7,7 @@ XSS で注入された `<script>` はハッシュが一致しないので、ブ�
 | ファイル | 役割 |
 | --- | --- |
 | `scripts/csp-hashes.mjs` | HTML から script 要素を走査してハッシュを計算する |
-| `scripts/sync-html.mjs` | `_headers` の `script-src` を書き換え、ルート `index.html` へコピーする |
+| `scripts/sync-html.mjs` | `_headers` の `script-src` を書き換える |
 | `scripts/check-release.mjs` | 全ハッシュが `script-src` に載っているか照合する |
 | `scripts/csp-hashes.test.mjs` | 上記の不変条件を固定する（`npm test`） |
 
@@ -82,7 +82,7 @@ XSS で注入された `<script>` はハッシュが一致しないので、ブ�
 例外が出ると、**ルート `index.html` だけ新しく、`_headers` は古い**状態になる。
 気づかずコミットすると、新しい `<script>` は古いハッシュとしか照合されず本番で落ちる。
 
-いまは `_headers` を確定させてからコピーする。
+当時は `_headers` を確定させてからコピーするように直した。その後、ルートへのコピー自体を廃止した。
 
 ### 7. 属性値の中の `src=` を外部scriptと誤認していた
 

@@ -557,6 +557,29 @@ test("V2 createからCAS・force・履歴・復元までroomId応答を維持す
   }
 });
 
+test("V2の部屋の作成でも、届いた gzip をそのまま保存する", async () => {
+  const state = { ...sampleState("gz"), trashPurges: {}, deckDeletions: {} };
+  // サーバーの圧縮とは違うバイト列になる強さで送る
+  const stateGz = gzipSync(JSON.stringify(state), { level: 1 }).toString("base64");
+  const db = new FakeD1();
+  const { response } = await requestV2(db, {
+    method: "PUT", query: { create: 1 }, body: { stateGz, format: "gzip-base64" },
+  });
+  assert.equal(response.status, 200);
+  const [row] = db.rows.values();
+  assert.equal(JSON.parse(row.state).__gz, stateGz);
+
+  // 不正な UTF-8（4バイトの字の先頭3バイトだけ）は保存しない
+  state.words[0].meaning = "🍎";
+  const good = Buffer.from(JSON.stringify(state));
+  const at = good.indexOf(Buffer.from("🍎"));
+  const broken = gzipSync(Buffer.concat([good.subarray(0, at + 3), good.subarray(at + 4)])).toString("base64");
+  const empty = new FakeD1();
+  const rejected = await requestV2(empty, { method: "PUT", query: { create: 1 }, body: { stateGz: broken, format: "gzip-base64" } });
+  assert.equal(rejected.response.status, 400);
+  assert.equal(empty.rows.size, 0);
+});
+
 test("V2作成では不正な型の baseRev を拒否し、null は省略と同じ扱いにする", async () => {
   const db = new FakeD1();
   const create = (baseRev) => requestV2(db, {
@@ -1179,4 +1202,13 @@ test("窓が明けた行だけを、その操作の分だけ掃除する", async
   } finally {
     Date.now = originalNow;
   }
+});
+
+test("V2の作成の応答は、新しく作った部屋だけに updatedAt を付ける（アプリは無ければ読んでから送る）", async () => {
+  const db = new FakeD1();
+  const create = () => requestV2(db, { method: "PUT", query: { create: 1 }, body: { state: sampleState("initial") } });
+  assert.ok((await create()).data.updatedAt > 0);
+  const again = await create();
+  assert.equal(again.response.status, 200);
+  assert.equal("updatedAt" in again.data, false);
 });

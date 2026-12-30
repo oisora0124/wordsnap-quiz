@@ -19,7 +19,7 @@
 // network-first のフォールバックでその古い本体が表示される（1.0.77 が出る事故）。
 // 版を埋め込めばリリースのたびに中身が変わり、入れ直し→本体の取り直し→
 // activate で旧キャッシュ削除、まで自動で起きる。
-const APP_REV = "1.9.0";
+const APP_REV = "1.9.1";
 const CACHE_NAME = `wordsnap-v7-${APP_REV}`;
 // OCRの実行コード・言語データ（計十数MB）はアプリの版と別のキャッシュに置き、更新で消さない。
 // 版ごとに消していた頃は、アプリ更新後にオフラインになると以前使えたOCRが起動できなかった。
@@ -130,7 +130,8 @@ self.addEventListener("fetch", (event) => {
     caches.match(request).then((cached) => {
       if (cached) return cached;
       return fetch(request).then((response) => {
-        if (response.ok) {
+        // 配信側は無いパスにも index.html を 200 で返すので、HTML は資産として残さない
+        if (response.ok && !(response.headers?.get("content-type") || "").includes("text/html")) {
           const copy = response.clone();
           return caches
             .open(isOcrAsset(url) ? OCR_CACHE_NAME : CACHE_NAME)

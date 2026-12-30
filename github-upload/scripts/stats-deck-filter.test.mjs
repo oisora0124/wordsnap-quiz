@@ -424,7 +424,7 @@ const attempts = (term, n, correct) => ({
   term,
   meaning: "意味",
   deckId: "d1",
-  history: Array.from({ length: n }, (_, i) => ({ correct: i < correct })),
+  history: Array.from({ length: n }, (_, i) => ({ correct: i >= n - correct })),
 });
 
 test("苦手語: 3回に満たない語は入れない（少ない回数で苦手と決めない）", () => {
@@ -438,19 +438,28 @@ test("苦手語: 3回に満たない語は入れない（少ない回数で苦�
 test("苦手語: 正答率80%ちょうどは入れない（未満だけ）", () => {
   const w = buildWeakSandbox([
     attempts("exactly80", 5, 4), // 80%
-    attempts("just_under", 10, 7), // 70%
+    attempts("just_under", 10, 3), // 直近5回は60%
     attempts("perfect", 4, 4), // 100%
   ]);
-  assert.deepEqual(Array.from(w.rows()), ["just_under:70"]);
+  assert.deepEqual(Array.from(w.rows()), ["just_under:60"]);
 });
 
 test("苦手語: 正答率の低い順、同率なら回数の多い順", () => {
   const w = buildWeakSandbox([
-    attempts("mid", 10, 5), // 50%
-    attempts("low", 10, 2), // 20%
-    attempts("mid_more", 20, 10), // 50%・回数が多い
+    attempts("mid", 10, 2), // 直近5回は40%
+    attempts("low", 10, 1), // 20%
+    attempts("mid_more", 20, 2), // 40%・回数が多い
   ]);
-  assert.deepEqual(Array.from(w.rows()), ["low:20", "mid_more:50", "mid:50"]);
+  assert.deepEqual(Array.from(w.rows()), ["low:20", "mid_more:40", "mid:40"]);
+});
+
+test("苦手語: 通算ではなく直近5回で決める", () => {
+  const marks = (term, text) => ({ id: term, term, meaning: "意味", deckId: "d1", history: [...text].map((c) => ({ correct: c === "o" })) });
+  const w = buildWeakSandbox([
+    marks("recovered", "x".repeat(8) + "o".repeat(30)),
+    marks("slipping", "o".repeat(45) + "x".repeat(5)),
+  ]);
+  assert.deepEqual(Array.from(w.rows()), ["slipping:0"]);
 });
 
 test("苦手語: 履歴が無い語は入れない（stats だけで判定しない）", () => {
@@ -562,4 +571,16 @@ test("同期の知らせ: 成績ブロックごと隠す経路では、知らせ
   assert.ok(at > 0);
   const branch = body.slice(at, body.indexOf("return;", at));
   assert.match(branch, /statsSelectionLost = false;/, "隠す経路で知らせのフラグを消していない");
+});
+
+test("苦手な単語: 正答率は直近5回なので、横の回数は通算と分かるように出す", () => {
+  const sandbox = {};
+  new Script([
+    "const statsWeakWords = () => [{ term: 'slip', meaning: '滑る', attempts: 50, rate: 0 }];",
+    "const statsCardHeader = () => '';",
+    extractFunction("escapeHtml"),
+    extractFunction("statsWeakCard"),
+    "globalThis.card = statsWeakCard();",
+  ].join("\n")).runInNewContext(sandbox);
+  assert.match(sandbox.card, /滑る（通算50回）/);
 });

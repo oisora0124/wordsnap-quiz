@@ -215,3 +215,13 @@ test("limit_pct は省略・null を null とし、0 以上の有限な数値だ
     assert.throws(() => normalizeOutcome({ ...outcome, limit_pct: v }), /limit_pct/);
   }
 });
+
+test("decide は risk の書き間違いと配列でない avoid_models を記録せずに断る", (t) => {
+  const { log, run } = routeFixture(t, []);
+  const before = readFileSync(log, "utf8");
+  for (const input of [{ risk: "critical" }, { risk: "高" }, { risk: "hihg" }, { avoid_models: "gpt" }]) {
+    assert.notEqual(run("decide", JSON.stringify(input)).status, 0, JSON.stringify(input));
+  }
+  assert.equal(readFileSync(log, "utf8"), before);
+  assert.equal(run("decide", JSON.stringify({ risk: "HIGH", avoid_models: ["gpt"] })).status, 0);
+});

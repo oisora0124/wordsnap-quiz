@@ -93,9 +93,25 @@ function methodNotAllowed() {
   return json({ error: "method not allowed" }, 405, { allow: "GET, PUT" });
 }
 
+// クロスサイトからの書き込みを止める二重目の防御。
+// POSTでは主要ブラウザが必ず Origin を送るため、付いていて自分のオリジンと
+// 違えば拒否する。Origin が無いクライアント（curl等の非ブラウザ）は
+// CSRFの担い手にならないので通す。Sec-Fetch-Site は付いていれば併せて見る。
+export function isSameOriginRequest(request) {
+  const site = request.headers.get("Sec-Fetch-Site");
+  if (site && site !== "same-origin" && site !== "none") return false;
+  const origin = request.headers.get("Origin");
+  if (!origin) return true;
+  try {
+    return new URL(origin).origin === new URL(request.url).origin;
+  } catch {
+    return false; // 解釈できない Origin は信用しない
+  }
+}
+
 // body をストリームで読み、上限バイトを超えた時点で打ち切る。Content-Length が
 // 不明なchunked送信でも、全量をメモリへ載せる前に拒否できる。
-async function readBodyCapped(request, maxBytes) {
+export async function readBodyCapped(request, maxBytes) {
   if (!request.body) {
     const text = await request.text();
     if (text.length > maxBytes) {
@@ -144,7 +160,8 @@ function cleanSyncId(value) {
 
 // base64 → gzip解凍 → JSON文字列。壊れたbase64/gzipは例外（呼び出し側で400系に変換）。
 // 解凍後サイズが上限を超えたら sizeExceeded 印付きの例外で中断する（解凍爆弾対策）。
-async function gunzipBase64ToText(base64) {
+// 受信したデータは strict で不正な UTF-8 も例外にする（届いたまま保存するため）。保存済みは従来どおり読む。
+async function gunzipBase64ToText(base64, strict = false) {
   const binary = atob(base64); // 不正なbase64はここで例外
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
@@ -174,7 +191,7 @@ async function gunzipBase64ToText(base64) {
     merged.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new TextDecoder().decode(merged);
+  return new TextDecoder("utf-8", { fatal: strict }).decode(merged);
 }
 
 // サイズ確認に使ったUTF-8バイト列をそのまま圧縮し、D1保存用のbase64にする。
@@ -187,6 +204,14 @@ async function gzipBytesToBase64(stateBytes) {
     binary += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
   }
   return btoa(binary);
+}
+
+// 届いた gzip を作り直さず保存できるのは、中身が保存する JSON と同じで、base64 の表記ゆれも余分な末尾もないときだけ。
+function canStoreAsReceived(base64, inflated, stateJson, byteLength) {
+  if (inflated !== stateJson || base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) return false;
+  // gzip の末尾4バイトは展開後の長さ。末尾に余分なデータや中身のある別の gzip が付くと合わなくなる（前に付いた空の gzip は見分けない）。
+  const size = [...atob(base64.slice(-8)).slice(-4)].reduce((sum, c, i) => sum + c.charCodeAt(0) * 256 ** i, 0);
+  return size === byteLength;
 }
 
 function validStateShape(value) {
@@ -565,12 +590,14 @@ async function parseCreateState(request) {
   }
 
   let state;
+  let inflated;
   if (body.format === "gzip-base64" && typeof body.stateGz === "string") {
     if (body.stateGz.length > MAX_INCOMING_BASE64) {
       return { response: json({ error: "圧縮したデータが大きすぎます。" }, 413) };
     }
     try {
-      state = JSON.parse(await gunzipBase64ToText(body.stateGz));
+      inflated = await gunzipBase64ToText(body.stateGz, true);
+      state = JSON.parse(inflated);
     } catch (error) {
       if (error && error.sizeExceeded) {
         return { response: json({ error: "展開したデータが大きすぎます。" }, 413) };
@@ -594,7 +621,9 @@ async function parseCreateState(request) {
   if (stateBytes.byteLength > MAX_INFLATED_JSON) {
     return { response: json({ error: "保存するデータが大きすぎます。" }, 413) };
   }
-  const storedBase64 = await gzipBytesToBase64(stateBytes);
+  const storedBase64 = inflated !== undefined && canStoreAsReceived(body.stateGz, inflated, stateJson, stateBytes.byteLength)
+    ? body.stateGz
+    : await gzipBytesToBase64(stateBytes);
   if (storedBase64.length > MAX_STORED_BASE64) {
     return { response: json({ error: "保存するデータが大きすぎます。" }, 413) };
   }
@@ -952,12 +981,14 @@ async function handleStateRequest(context) {
 
     // --- state の取り出し：圧縮形式（新クライアント）とプレーン（旧クライアント）の両対応 ---
     let state;
+    let inflated;
     if (body.format === "gzip-base64" && typeof body.stateGz === "string") {
       if (body.stateGz.length > MAX_INCOMING_BASE64) {
         return json({ error: "圧縮したデータが大きすぎます。" }, 413);
       }
       try {
-        state = JSON.parse(await gunzipBase64ToText(body.stateGz));
+        inflated = await gunzipBase64ToText(body.stateGz, true);
+        state = JSON.parse(inflated);
       } catch (error) {
         if (error && error.sizeExceeded) return json({ error: "展開したデータが大きすぎます。" }, 413);
         return json({ error: "invalid compressed state" }, 400);
@@ -1021,13 +1052,15 @@ async function handleStateRequest(context) {
       }
     }
 
-    // --- D1へは常に圧縮形式で保存する（プレーン受信でもここで圧縮する） ---
+    // --- D1へは常に圧縮形式で保存する（プレーン受信はここで圧縮する） ---
     // UTF-8 のバイト数は文字数以上になる。文字数で超えていれば、変換用のバッファを確保する前に断る。
     const stateJson = JSON.stringify(state);
     if (stateJson.length > MAX_INFLATED_JSON) return json({ error: "保存するデータが大きすぎます。" }, 413);
     const stateBytes = new TextEncoder().encode(stateJson);
     if (stateBytes.byteLength > MAX_INFLATED_JSON) return json({ error: "保存するデータが大きすぎます。" }, 413);
-    const storedBase64 = await gzipBytesToBase64(stateBytes);
+    const storedBase64 = inflated !== undefined && canStoreAsReceived(body.stateGz, inflated, stateJson, stateBytes.byteLength)
+      ? body.stateGz
+      : await gzipBytesToBase64(stateBytes);
     if (storedBase64.length > MAX_STORED_BASE64) return json({ error: "保存するデータが大きすぎます。" }, 413);
     const storedJson = JSON.stringify({ __gz: storedBase64 });
 

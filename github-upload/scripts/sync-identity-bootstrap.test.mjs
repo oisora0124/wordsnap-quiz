@@ -965,3 +965,11 @@ test("V2発行が507なら従来方式の部屋を作らず、10分おいた後�
   await run.context.startSyncForFirstWord();
   assert.equal(run.trace.filter((e) => e[0] === "v2Fetch").length, 2);
 });
+
+test("同期先の持ち主が未確認の間は、最初の単語でも部屋を作らない", async () => {
+  const run = await makeInit({ words: [], issueAllowed: true, issueResponse: OK_RESPONSE });
+  run.context.appState.words.push({ id: "first-word" });
+  run.context.confusionIdentityPending = true;
+  assert.equal(run.context.startSyncForFirstWord(), undefined);
+  assert.ok(!run.names.includes("v2Fetch"));
+});

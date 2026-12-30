@@ -207,3 +207,28 @@ test("品詞: 訳の形に合う品詞を選び、合わなければ先頭のま
   assert.equal(pick(["v", "adj"], "違い"), "v", "合う品詞が無ければ先頭");
   assert.equal(pick(undefined, "時計"), null);
 });
+
+test("常用漢字の「𠮟」や、週・部・点などの助数詞でも、訳の先頭が欠けない", () => {
+  check([
+    ["scold 𠮟る", "scold|𠮟る"],
+    ["scold𠮟る", "scold|𠮟る"],
+    ["fortnight 2週間", "fortnight|2週間"],
+    ["trilogy 3部作", "trilogy|3部作"],
+    ["duet 2重奏", "duet|2重奏"],
+    ["bilingual 2言語", "bilingual|2言語"],
+    ["pentagon 5角形", "pentagon|5角形"],
+    ["sprint 100メートル走", "sprint|100メートル走"],
+    ["perfect score 100点", "perfect score|100点"],
+  ]);
+  assert.deepEqual(Array.from(parse("scold\n𠮟る", null).candidates, (c) => c.meaning), ["𠮟る"]);
+});
+
+test("訳が「～を」「（…）」「【動】」で始まる行も、写真読み取りの組として数える", () => {
+  const { metrics } = load([
+    ...["isOcrHeadwordLine", "isOcrMeaningLine", "isOcrPairLine", "ocrTextMetrics"].map(fn),
+    "globalThis.metrics = ocrTextMetrics;",
+  ]);
+  const text = ["abandon ～を捨てる", "adopt …を採用する", "cancel （計画など）を中止する", "obey 【動】従う", "praise 「ほめる」"].join("\n");
+  assert.equal(metrics(text).pairCount, 5);
+  assert.equal(metrics("これは日本語の文です").pairCount, 0);
+});

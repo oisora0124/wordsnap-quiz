@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { gunzipSync, gzipSync } from "node:zlib";
 
 import { onRequest } from "../functions/api/wordsnap-state.js";
 
@@ -584,6 +585,50 @@ test("a chunked PUT body is cancelled and rejected as soon as it exceeds 4MB", a
   assert.equal(db.calls.length, 0);
 });
 
+test("展開すると24MBを超える圧縮データは 413 で断り、D1 に触れない", async () => {
+  const bomb = gzipSync(`{"words":[],"decks":[]${" ".repeat(25_000_000)}}`).toString("base64");
+  const db = new FakeD1();
+  const { response, data } = await requestApi(db, { method: "PUT", body: { stateGz: bomb, format: "gzip-base64" } });
+  assert.equal(response.status, 413);
+  assert.equal(data.error, "展開したデータが大きすぎます。");
+  assert.equal(db.calls.length, 0);
+});
+
+test("届いた gzip は検証後そのまま保存し、表記ゆれや余分な中身があれば作り直す", async () => {
+  const state = { ...sampleState("gz"), trashPurges: {}, deckDeletions: {} };
+  const json = JSON.stringify(state);
+  // サーバーの圧縮とは違うバイト列になる強さで送る
+  const sent = gzipSync(json, { level: 1 }).toString("base64");
+  const stored = async (stateGz) => {
+    const db = new FakeD1();
+    const { response } = await requestApi(db, { method: "PUT", body: { stateGz, format: "gzip-base64" } });
+    assert.equal(response.status, 200);
+    return JSON.parse(db.rows.get(LEGACY_SYNC_ID).state).__gz;
+  };
+  assert.equal(await stored(sent), sent);
+  for (const [label, odd] of [
+    ["空白入りの base64", `${sent.slice(0, 8)}\n${sent.slice(8)}`],
+    ["整形された JSON", gzipSync(JSON.stringify(state, null, 2)).toString("base64")],
+  ]) {
+    const result = await stored(odd);
+    assert.notEqual(result, odd, label);
+    assert.equal(gunzipSync(Buffer.from(result, "base64")).toString(), json, label);
+  }
+
+  // 2つに分かれた gzip は、展開できる環境では作り直し、断る環境（Node 24.24 など）では何も保存しない
+  const split = Buffer.concat([gzipSync(json.slice(0, 20), { level: 1 }), gzipSync(json.slice(20), { level: 1 })]).toString("base64");
+  const db = new FakeD1();
+  const { response } = await requestApi(db, { method: "PUT", body: { stateGz: split, format: "gzip-base64" } });
+  if (response.status === 200) {
+    const result = JSON.parse(db.rows.get(LEGACY_SYNC_ID).state).__gz;
+    assert.notEqual(result, split);
+    assert.equal(gunzipSync(Buffer.from(result, "base64")).toString(), json);
+  } else {
+    assert.equal(response.status, 400);
+    assert.equal(db.calls.length, 0);
+  }
+});
+
 test("states above the word or deck count limits are rejected before D1 access", async () => {
   for (const state of [
     { learningSchemaVersion: 1, words: Array(60_001).fill(null), decks: [] },
@@ -838,5 +883,33 @@ test("1.8.0 の保存は、確認のあとに割り込んだ 1.9.0 の保存を�
     });
     assert.equal(response.status, 409);
     assert.deepEqual(db.rows.get(LEGACY_SYNC_ID), row);
+  }
+});
+
+test("不正な UTF-8 を含む gzip は 400 で断り、絵文字・𠮟・BOM は受け取る。保存済みの不正な値は今までどおり読む", async () => {
+  const state = { ...sampleState("utf8"), trashPurges: {}, deckDeletions: {} };
+  state.words[0].meaning = "🍎";
+  const good = Buffer.from(JSON.stringify(state));
+  const at = good.indexOf(Buffer.from("🍎"));
+  const broken = Buffer.concat([good.subarray(0, at + 3), good.subarray(at + 4)]); // 4バイトの字の先頭3バイトだけ
+  const put = async (bytes) => {
+    const db = new FakeD1();
+    const result = await requestApi(db, { method: "PUT", body: { stateGz: gzipSync(bytes).toString("base64"), format: "gzip-base64" } });
+    return { ...result, db };
+  };
+  const rejected = await put(broken);
+  assert.equal(rejected.response.status, 400);
+  assert.equal(rejected.db.calls.length, 0);
+
+  state.words[0].meaning = "🍎👩‍👩‍👧 𠮟る \uFEFF途中のBOM";
+  for (const bytes of [Buffer.from(JSON.stringify(state)), Buffer.from(`\uFEFF${JSON.stringify(state)}`)]) {
+    const { response, db } = await put(bytes);
+    assert.equal(response.status, 200);
+    assert.equal((await requestApi(db)).data.state.words[0].meaning, state.words[0].meaning);
+    // 以前に保存された不正な値は、読めなくしない
+    db.rows.get(LEGACY_SYNC_ID).state = JSON.stringify({ __gz: gzipSync(broken).toString("base64") });
+    const old = await requestApi(db);
+    assert.equal(old.response.status, 200);
+    assert.equal(old.data.state.words[0].meaning, "\uFFFD");
   }
 });

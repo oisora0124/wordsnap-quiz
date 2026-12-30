@@ -164,6 +164,7 @@ function sandbox() {
     selectedIds: new Set(),
     removeSyncIdFromUrl: () => {},
     startSyncPolling: () => {},
+    normalizeStreak: (s) => s,
   };
   vm.createContext(ctx);
   vm.runInContext([
@@ -176,6 +177,7 @@ function sandbox() {
       "scheduleSyncPush", "reserveSyncPush", "flushPendingSyncPush", "flushPendingSyncPushBeforeSwitch",
       "scheduleSyncRetry", "pushWordsnapState", "pullWordsnapState", "bumpSyncRequestGen",
       "forcePushOverwrite", "restoreFromRevision", "restoreNativeV2AfterFailedLegacySwitch", "markSyncedThrough",
+      "stateSignature", "aiSecretNewerThan",
     ].map(extractFunction),
   ].join("\n"), ctx);
   ctx.finishIdb = (ok) => idbWaits.shift().done(ok);
@@ -287,6 +289,7 @@ test("(d) PUT 中の編集は送信開始から 10 秒後に再送し、pull・4
 
   ctx.server.state.words.push({ term: "other-device" });
   ctx.server.rev += 1;
+  ctx.appState.words.push({ term: "local-only" }); // 受信内容と違うときだけ送る
   assert.equal(await ctx.pullWordsnapState({ silent: true }), true, "pull は合流する");
   assert.equal(ctx.puts.length, 4, "合流後に送る");
 
@@ -1874,4 +1877,226 @@ test("もう残っていない版を戻そうとしたら、日本語で知ら�
   };
   await ctx.restoreFromRevision(2);
   assert.equal(ctx.status, "この版はもう残っていません。履歴を読み込み直してください。");
+});
+
+test("他の端末の変更を取り込んで受信内容と同じになったら送り返さない（選択中の単語帳の違いは数えない）", async () => {
+  const ctx = sandbox();
+  ctx.appState.activeDeckId = "d1";
+  ctx.server.rev += 1;
+  ctx.server.state.words.push({ term: "remote" });
+  assert.equal(await ctx.pullWordsnapState({ silent: true }), true);
+  await ctx.clock.advance(10000);
+  assert.equal(ctx.puts.length, 0);
+});
+
+test("取り込みのとき、手元の未送信の単語・解答・削除・単語帳・APIキーが1つでもあれば送る", async () => {
+  for (const [name, change] of [
+    ["単語", (c) => c.appState.words.push({ term: "local" })],
+    ["解答", (c) => { c.appState.words[0].stats = { correct: 1 }; }],
+    ["削除", (c) => { c.appState.deletions[TOMBSTONE] = 1; }],
+    ["単語帳の削除", (c) => { c.appState.deckDeletions = { d9: 1 }; }],
+    ["単語帳", (c) => c.appState.decks.push({ id: "d9" })],
+    ["APIキー", (c) => { c.syncState.aiSecretDirtyGen = 1; }],
+  ]) {
+    const ctx = sandbox();
+    change(ctx);
+    ctx.server.rev += 1;
+    ctx.server.state.words.push({ term: "remote" });
+    await ctx.pullWordsnapState({ silent: true });
+    assert.equal(ctx.puts.length, 1, name);
+  }
+});
+
+function issueSandbox(name) {
+  const ctx = sandbox();
+  Object.assign(ctx, {
+    requests: [],
+    LEARNING_SCHEMA_VERSION: 1,
+    getActiveV2Credential: () => null,
+    setV2Status: () => {}, setV2Busy: () => {}, trackUsage: () => {},
+    pendingV2Credential: () => ({ roomId: ROOM, secret: "s" }),
+    writeV2Credential: (c) => c,
+    v2SyncEndpoint: () => "/v2?x=1",
+    legacySyncEndpoint: () => "/legacy?x=1",
+    syncRequestRoute: () => ({ expectedSyncId: ROOM, legacyId: LEGACY }),
+    readJsonResponse: async (r) => r.data,
+    validSyncPutResponse: () => true,
+    buildSyncPayloadState: () => copy(ctx.appState),
+    syncShouldCompress: () => false,
+    gzipJsonToBase64: async () => "GZ",
+    v2Fetch: async (url, options) => {
+      ctx.requests.push(JSON.parse(options.body));
+      return { status: 200, data: { ok: true, syncId: ROOM, stateRev: ctx.server.rev, updatedAt: 1 } };
+    },
+    activateV2Credential: (credential, rev) => {
+      ctx.bumpSyncRequestGen();
+      ctx.syncState.rev = rev;
+      ctx.syncState.connected = true;
+    },
+  });
+  ctx.syncTargetChangedElsewhere = () => false;
+  vm.runInContext([name, "stopV2SetupIfTargetMoved", "syncSendGuardHolds"].map(extractFunction).join("\n"), ctx);
+  return ctx;
+}
+
+test("発行は圧縮できる環境では圧縮して送る", async () => {
+  const ctx = issueSandbox("createV2Room");
+  ctx.syncShouldCompress = () => true;
+  await ctx.createV2Room();
+  assert.equal(ctx.requests[0].stateGz, "GZ");
+  assert.equal(ctx.requests[0].format, "gzip-base64");
+  assert.equal("state" in ctx.requests[0], false);
+
+  const fallback = issueSandbox("createV2Room");
+  fallback.syncShouldCompress = () => true;
+  fallback.gzipJsonToBase64 = async () => { throw new Error("no gzip"); };
+  await fallback.createV2Room();
+  assert.equal(fallback.requests[0].state.words.length, 1);
+});
+
+test("発行・新方式への移行で送信予約が消えても、成功したら送る", async () => {
+  for (const name of ["createV2Room", "upgradeToV2"]) {
+    const ctx = issueSandbox(name);
+    ctx.scheduleSyncPush();
+    await ctx[name]();
+    await ctx.clock.advance(10000);
+    assert.equal(ctx.puts.length, 1, name);
+  }
+});
+
+test("移行の直後の送信は、まだ読んでいない他の端末の変更を上書きしない", async () => {
+  const ctx = issueSandbox("upgradeToV2");
+  ctx.server.rev += 1;
+  ctx.server.state.words.push({ term: "remote" });
+  await ctx.upgradeToV2();
+  await ctx.clock.advance(10000);
+  assert.deepEqual(ctx.server.state.words.map(({ term }) => term), ["keep", "remote"]);
+});
+
+test("受信内容に封筒が無く手元にあるなら、単語が同じでも送る", async () => {
+  const ctx = sandbox();
+  ctx.aiSecretEnvelopeForPayload = () => ({ updatedAt: 1 });
+  ctx.server.rev += 1;
+  await ctx.pullWordsnapState({ silent: true });
+  assert.equal(ctx.puts.length, 1);
+});
+
+test("発行の押し直しで前からある部屋につながったら、読んでいない他の端末の変更を上書きせず、合流してから送る", async () => {
+  const ctx = issueSandbox("createV2Room");
+  const verified = [];
+  ctx.recordVerifiedSync = (id, count) => verified.push(count);
+  ctx.v2Fetch = async () => ({ status: 200, data: { ok: true, syncId: ROOM, stateRev: ctx.server.rev } });
+  ctx.server.rev += 1;
+  ctx.server.state.words.push({ term: "remote" });
+  ctx.appState.words.push({ term: "local" });
+  await ctx.createV2Room();
+  assert.deepEqual(verified, [], "読む前に保存済みと記録しない");
+  await ctx.clock.advance(10000);
+  assert.deepEqual(ctx.server.state.words.map(({ term }) => term), ["keep", "local", "remote"]);
+  assert.deepEqual(verified, [3]);
+});
+
+test("新しく作った部屋への発行は、合流のやり直しなしで1回だけ送る", async () => {
+  const ctx = issueSandbox("createV2Room");
+  await ctx.createV2Room();
+  await ctx.clock.advance(10000);
+  assert.equal(ctx.puts.length, 1);
+  assert.equal(ctx.merges.length, 0);
+});
+
+// 個人キーで同期中の端末で、新方式の操作と個人キーの切り替えを重ねる
+function v2DuringSwitchSandbox() {
+  const box = legacySwitchSandbox();
+  const { ctx } = box;
+  const said = [];
+  const sent = [];
+  let stored = null;
+  let release = () => {};
+  Object.assign(ctx, {
+    setV2Status: (message) => said.push(message), setV2Busy() {}, trackUsage() {},
+    getActiveV2Credential: () => (stored?.status === "active" ? stored : null),
+    pendingV2Credential: () => stored || { status: "pending", roomId: ROOM, secret: "s" },
+    writeV2Credential: (credential) => (stored = credential),
+    activateV2Credential: (credential, rev) => {
+      stored = { ...credential, status: "active" };
+      ctx.bumpSyncRequestGen();
+      Object.assign(ctx.syncState, { rev, connected: true });
+    },
+    v2Fetch: async (url) => {
+      sent.push(url);
+      if (ctx.holdV2) await new Promise((resolve) => { release = resolve; });
+      return { status: 200, json: async () => ({ ok: true, syncId: ROOM, stateRev: 3 }) };
+    },
+  });
+  vm.runInContext(["upgradeToV2", "createV2Room", "stopV2SetupIfTargetMoved", "readJsonResponse"].map(extractFunction).join("\n"), ctx);
+  return { ...box, said, sent, release: () => release(), credential: () => stored };
+}
+
+for (const name of ["upgradeToV2", "createV2Room"]) {
+  test(`${name}: 同期先の切り替え中は始めず、待つ間に切り替わっても有効にも送信もしない`, async () => {
+    // 切り替え先を読み込んでいる間に押す
+    const during = v2DuringSwitchSandbox();
+    during.ctx.fetch = () => new Promise(() => {});
+    during.ctx.adoptForeignSyncId(FOREIGN);
+    await settle();
+    assert.ok(during.ctx.syncState.adoptInFlight);
+    await during.ctx[name]();
+    assert.deepEqual(during.sent, []);
+    assert.equal(during.credential(), null);
+    assert.ok(during.ctx.syncState.adoptInFlight, "切り替えは続ける");
+    assert.match(during.said.at(-1), /中止しました/);
+
+    // 応答を待つ間に切り替わる
+    const { ctx, requests, said, release, credential, states } = v2DuringSwitchSandbox();
+    ctx.holdV2 = true;
+    const running = ctx[name]();
+    await settle();
+    await ctx.adoptForeignSyncId(FOREIGN);
+    release();
+    await running;
+    await ctx.clock.advance(20000);
+    assert.equal(credential().status, "pending", "押し直せるよう資格情報は残す");
+    assert.match(said.at(-1), /中止しました/);
+    assert.ok(requests.every(([method]) => method === "GET"));
+    assert.deepEqual(states.get(FOREIGN).words, [{ term: "foreign" }]);
+  });
+}
+
+test("切り替えに失敗して元のキーへ戻ったら、新方式への移行は同じ資格情報で押し直して続けられる", async () => {
+  const { ctx, release, credential } = v2DuringSwitchSandbox();
+  ctx.failGet = (key) => key === FOREIGN;
+  ctx.holdV2 = true;
+  const running = ctx.upgradeToV2();
+  await settle();
+  await ctx.adoptForeignSyncId(FOREIGN);
+  release();
+  await running;
+  assert.equal(ctx.syncState.id, LEGACY);
+  const pending = credential();
+  assert.equal(pending.status, "pending");
+  ctx.holdV2 = false;
+  await ctx.upgradeToV2();
+  assert.equal(credential().status, "active");
+  assert.equal(credential().roomId, pending.roomId);
+});
+
+test("移行済みの端末の起動時の接続でも、部屋に無いAPIキーの封筒を送る", async () => {
+  const { ctx, requests } = legacySwitchSandbox();
+  ctx.aiSecretEnvelopeForPayload = () => ({ updatedAt: 1 });
+  await ctx.connectWordsnapSync({ silent: true });
+  assert.deepEqual(requests.map(([method]) => method), ["GET", "PUT"]);
+});
+
+test("移行の途中で残った資格情報は、移行の押し直しだけで使い、発行では使わない（元の部屋へ別のキーの単語を送らない）", () => {
+  let stored = null;
+  const ctx = vm.createContext({
+    readV2Credential: () => stored,
+    generateV2Credential: (secret, origin) => ({ status: "pending", roomId: "new", origin }),
+  });
+  vm.runInContext(extractFunction("pendingV2Credential"), ctx);
+  stored = { status: "pending", roomId: "old", origin: "upgrade" };
+  assert.equal(ctx.pendingV2Credential("upgrade").roomId, "old");
+  assert.equal(ctx.pendingV2Credential("create").roomId, "new");
+  stored = { status: "pending", roomId: "old", origin: "create" };
+  assert.equal(ctx.pendingV2Credential("create").roomId, "old");
 });

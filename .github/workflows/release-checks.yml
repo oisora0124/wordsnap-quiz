@@ -41,10 +41,9 @@ jobs:
             echo "no lockfile; skipping install (this project has no runtime dependencies)"
           fi
 
-      # publish/index.html とリポジトリ直下の index.html が一致し、
-      # _headers のCSPハッシュも追従していることを確かめる。
+      # _headers のCSPハッシュと Service Worker の版が追従していることを確かめる。
       # sync:html はファイルを書き換えるので、CIでは「差分が出ないこと」を検査に使う。
-      - name: Verify published HTML is in sync
+      - name: Verify CSP hashes are up to date
         working-directory: github-upload
         run: |
           npm run sync:html
@@ -57,6 +56,9 @@ jobs:
       - name: Run release checks
         working-directory: github-upload
         run: npm test
+
+      - name: Test the routing tool
+        run: node --test tools/route.test.mjs
 
       # 配信物を変えたのにバージョンを進め忘れていないか。git履歴を見る検査なので
       # npm test には入れていない（手元の未コミット状態で結果が変わってしまうため）。

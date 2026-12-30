@@ -144,7 +144,8 @@ function makeLearningRuntime(clock = Date) {
     schedulerSource,
     "globalThis.__learningRuntime = { applyLearningResult, availableQuizWords, appState, WRONG_COOLDOWN_MS };",
   ];
-  const context = { Date: clock };
+  // 期限の丸めが new Date(時刻) を使うので、偽の時計も組み立てられる形にする。
+  const context = { Date: clock === Date ? Date : Object.assign(class extends Date {}, clock) };
   vm.runInNewContext(pieces.join("\n\n"), context, { filename: "learning-update-runtime.js" });
   return context.__learningRuntime;
 }
@@ -1349,4 +1350,28 @@ test("中身の違うゴミ箱の写しを持つ端末どうしは、送り合�
   }
   assert.equal(pushes, 0);
   for (const state of [server, ...devices]) assert.deepEqual(answeredAt(state.trash[0].word), [1, 2, 3]);
+});
+
+test("改名した単語帳の旧名で作り直した単語帳は、並び順がどちらでも別の1冊として残る", () => {
+  const word = (id, term, meaning, deckId) => ({ id, term, meaning, deckId, addedAt: new Date().toISOString() });
+  const d1Old = { id: "d1", name: "英語", updatedAt: 0 };
+  const d1 = { id: "d1", name: "英検", updatedAt: 1000 };
+  const d2 = { id: "d2", name: "英語", updatedAt: 0 };
+  const stale = { decks: [d1Old], words: [word("a", "run", "走る", "d1")] };
+  for (const decks of [[d1, d2], [d2, d1]]) {
+    const merged = runtime.mergeAppStates(stale, {
+      decks,
+      words: [word("a", "run", "走る", "d1"), word("b", "run", "経営する", "d2"), word("c", "new", "新しい", "d2")],
+    });
+    assert.deepEqual(Array.from(merged.decks, (deck) => `${deck.id}:${deck.name}`).sort(), ["d1:英検", "d2:英語"]);
+    assert.deepEqual(Array.from(merged.words, (w) => `${w.deckId}:${w.meaning}`).sort(), ["d1:走る", "d2:新しい", "d2:経営する"]);
+  }
+});
+
+test("改名後の名前と同じ単語帳が受信側に別IDであっても、1冊にまとまる", () => {
+  const merged = runtime.mergeAppStates(
+    { decks: [{ id: "d1", name: "英語", updatedAt: 0 }], words: [] },
+    { decks: [{ id: "d1", name: "英検", updatedAt: 1000 }, { id: "d9", name: "英検", updatedAt: 0 }], words: [] },
+  );
+  assert.deepEqual(Array.from(merged.decks, (deck) => `${deck.id}:${deck.name}`), ["d1:英検"]);
 });

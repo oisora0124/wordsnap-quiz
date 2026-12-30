@@ -382,3 +382,20 @@ test("セッションの開始（startReview）と終了（endReview）で自動
   assert.match(start, /if \(valid\.length === 0\) \{[\s\S]*?return;\s*\}\s*\n\s*\/\/[^\n]*\n\s*clearAutoNextTimer\(\);/);
   assert.match(end, /^function endReview\(message\) \{\n\s*clearAutoNextTimer\(\);/);
 });
+
+test("同期でまとめて消えた語は、1回の保存で取り除く（回答済みの記録は残す）", () => {
+  const sandbox = {};
+  new Script([
+    "const appState = { words: [{ id: 'c' }] };",
+    "let currentQuiz = null; let persisted = 0;",
+    "const persistReviewProgress = () => { persisted += 1; };",
+    "let reviewSession = { allIds: ['done', 'a', 'b', 'c'], queue: ['a', 'b', 'c'], total: 4, missedIds: ['done', 'a'] };",
+    extractFunction("dropWordFromReviewSession"),
+    extractFunction("reconcileReviewSessionWords"),
+    "globalThis.removed = reconcileReviewSessionWords();",
+    "globalThis.out = JSON.stringify([reviewSession, persisted]);",
+  ].join("\n")).runInNewContext(sandbox);
+  assert.equal(sandbox.removed, 2);
+  assert.deepEqual(JSON.parse(sandbox.out), [{ allIds: ["done", "c"], queue: ["c"], total: 2, missedIds: ["done"] }, 1]);
+  assert.match(html, /dropWordFromReviewSession\(idSet\);/, "一括削除も1回で取り除く");
+});
