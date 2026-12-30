@@ -171,6 +171,8 @@ function sandbox() {
     "let storageWriteGeneration = 0;",
     "function compactStateForStorage(state) { return state; }",
     html.match(/^const SYNC_PUSH_MIN_INTERVAL_MS = .*;$/m)[0],
+    // 直す前のソースでも他のテストが走るよう、無ければ空にする
+    html.match(/^const UNCONFIRMED_SWITCH_MESSAGE = .*;$/m)?.[0] ?? "",
     ...[
       "beginLocalPersist", "endLocalPersist", "persistAppStateCheckedOnce", "persistAppStateChecked",
       "holdSyncPush", "holdSyncPull", "heldSyncTargetMatches", "resumeHeldSync",
@@ -687,7 +689,7 @@ function legacySwitchSandbox(id = LEGACY) {
     "let connectedSyncTarget = '', syncTargetHalted = false;",
     "let loadedSwitchTarget = ''; const SYNC_SWITCH_KEY = 'wordsnap-sync-switching:v1';",
     ...[
-      "saveSetting", "storeSyncId", "hasLocalContent", "adoptForeignSyncId", "blockLegacySwitchWhileV2", "hideSyncMergeOffer", "showSyncMergeOffer",
+      "saveSetting", "storeSyncId", "hasLocalContent", "hasMergeableContent", "putSyncSwitchMark", "adoptForeignSyncId", "blockLegacySwitchWhileV2", "hideSyncMergeOffer", "showSyncMergeOffer",
       "connectWordsnapSync", "markSyncedThrough", "personalLinkIsStale", "syncSwitchWarningFor", "hasUnsentSyncChanges",
       "shouldPauseSyncSwitch", "switchNativeV2ToForeignLegacy",
       "showSyncSwitchConfirm", "armDangerButton", "extractSyncIdFromJoinInput",
@@ -766,12 +768,13 @@ test("編集直後の手動同期は、予約済みの PUT と二重に送らな
   assert.deepEqual(requests.map(([method]) => method), ["GET", "PUT"]);
 });
 
-test("端末データの持ち主が未確認なら手動同期で別のキーへ送らず、未送信と表示する", async () => {
+test("端末データの持ち主が未確認なら手動同期は取得も送信もせず、理由を表示する", async () => {
   const { ctx, requests } = legacySwitchSandbox(FOREIGN);
   vm.runInContext("confusionIdentityPending = true", ctx);
-  await ctx.pullWordsnapState();
-  assert.deepEqual(requests, [["GET", FOREIGN, undefined]]);
-  assert.equal(ctx.status, "サーバーから読み込みましたが、この端末の変更はまだ送っていません。");
+  assert.equal(await ctx.pullWordsnapState(), false);
+  assert.deepEqual(requests, []);
+  assert.match(ctx.status, /この端末の単語は送っていません/);
+  assert.equal(ctx.statusMode, "error");
 });
 
 test("旧キーの切り替え先を取得できなければ元へ戻り、手動同期も元のキーだけに送受信する", async () => {
@@ -1598,6 +1601,8 @@ test("訳の変換中は一覧を作り直さず、終わったら（終わり�
 });
 
 // 同期先は無いが、ゴミ箱に単語がある端末で B に参加し、最初の GET が失敗した直後
+const confirmSwitch = (ctx) => vm.runInContext("confusionIdentityPending = false", ctx);
+
 async function failedJoin(words = []) {
   const box = legacySwitchSandbox("");
   const { ctx } = box;
@@ -1625,6 +1630,7 @@ test("参加の最初の取得に失敗しても、後の同期で内容を保�
   for (const how of ["pullWordsnapState", "connectWordsnapSync"]) {
     for (const words of [[], [{ term: "foreign" }]]) { // 取り込んで変わる場合と、変化が無い場合
       const { ctx } = await failedJoin(words);
+      confirmSwitch(ctx);
       await ctx[how]();
       await settle();
       assert.equal(ctx.localStorage.getItem(MARK), null, how);
@@ -1648,6 +1654,7 @@ test("何も無い端末で参加の最初の取得に失敗し、単語を足�
 
 test("後の同期の内容を端末に保存できないうちは印を残し、保存できた同期で消す", async () => {
   const { ctx } = await failedJoin();
+  confirmSwitch(ctx);
   ctx.saveFails = true;
   await ctx.pullWordsnapState();
   await ctx.pullWordsnapState(); // 2回目はメモリの内容に変化が無い
@@ -1751,6 +1758,7 @@ test("新方式の資格情報を外すのを待つ間に別のタブが別の�
 
 test("端末に保存できないまま送信だけ成功しても切り替えの印を残し、保存できた送信で消す", async () => {
   const { ctx, requests } = await failedJoin([{ term: "foreign" }]);
+  confirmSwitch(ctx);
   requests.length = 0;
   ctx.saveFails = true;
   await ctx.pushWordsnapState({ force: true });
@@ -1862,7 +1870,6 @@ test("別の部屋の内容に入れ替える所は、すべて入れ替えの�
     ["restoreNativeV2AfterFailedLegacySwitch", "appState = normalizeState(previousSnapshot"],
     // 切り替え先を読み込めなかった後は、画面の語がまだ前の部屋のもの
     ["forcePullReplace", "appState = normalizeState(remote.state"],
-    ["restoreFromRevision", "appState = restored;"],
   ]) {
     const source = extractFunction(name);
     const before = source.slice(0, source.indexOf(replace)).trimEnd().split("\n").at(-1);
@@ -2099,4 +2106,449 @@ test("移行の途中で残った資格情報は、移行の押し直しだけ�
   assert.equal(ctx.pendingV2Credential("create").roomId, "new");
   stored = { status: "pending", roomId: "old", origin: "create" };
   assert.equal(ctx.pendingV2Credential("create").roomId, "old");
+});
+
+// ---- 切り替え先を読み込めなかった後（確認待ち）は、本人が選んだ操作のほかでは混ぜない・送らない・印を消さない
+
+const NEW_KEY = "new-key-0000000000000000000000";
+const pendingFlag = (ctx) => vm.runInContext("confusionIdentityPending", ctx);
+
+// 前のキーが無く端末に単語がある状態で、切り替え先の取得に失敗する（＝確認待ち）
+async function unconfirmed({ words = [{ term: "mine" }] } = {}) {
+  const box = legacySwitchSandbox("");
+  const { ctx } = box;
+  ctx.appState.words = words;
+  Object.assign(ctx, {
+    STORAGE_KEY: "state", storageWriteGeneration: 0, idb: { set: async () => !ctx.saveFails }, showRuntimeStorageWarning() {},
+    compactStateForStorage: (v) => v, renderV2RecoveryNotice() {}, updateSyncBadge() {}, generateSyncId: () => NEW_KEY,
+    polls: 0, startSyncPolling: () => { ctx.polls += 1; }, readV2Credential: () => null,
+  });
+  const { setItem } = ctx.localStorage;
+  ctx.localStorage.setItem = (k, v) => {
+    if (ctx.saveFails && k === "state") throw new Error("quota");
+    setItem(k, v);
+  };
+  vm.runInContext(["persistAppState", "recordVerifiedSync", "issueNewSyncId"].map(extractFunction).join("\n"), ctx);
+  ctx.failGet = () => true;
+  await ctx.adoptForeignSyncId(FOREIGN);
+  ctx.failGet = null;
+  box.requests.length = 0;
+  return box;
+}
+
+async function editAndWait(ctx) {
+  ctx.appState.words.push({ term: "edited" });
+  ctx.scheduleSyncPush();
+  await ctx.clock.advance(20000);
+}
+
+test("確認待ちでは、手動同期・編集・接続・送信のどれでも混ぜず送らず、読み込み直すと専用キーに戻る", async () => {
+  const { ctx, states, requests } = await unconfirmed();
+  assert.equal(pendingFlag(ctx), true);
+  await ctx.pullWordsnapState();
+  await ctx.connectWordsnapSync({ silent: true });
+  await ctx.pushWordsnapState({ force: true });
+  await editAndWait(ctx);
+  assert.deepEqual(requests, []);
+  assert.deepEqual(states.get(FOREIGN).words.map((w) => w.term), ["foreign"]);
+  assert.deepEqual(ctx.appState.words.map((w) => w.term), ["mine", "edited"]);
+  assert.ok(ctx.localStorage.getItem(MARK));
+  reboot(ctx);
+  assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), `ws_${"9".repeat(60)}`);
+});
+
+test("確認待ちで新しいキーの発行に失敗しても、戻り先へ混ぜず送らない", async () => {
+  const { ctx, states, requests } = await unconfirmed();
+  ctx.failPut = true;
+  await ctx.issueNewSyncId();
+  ctx.failPut = false;
+  await editAndWait(ctx);
+  assert.deepEqual(requests.map(([method, key]) => [method, key]), [["PUT", NEW_KEY]]);
+  assert.deepEqual(states.get(FOREIGN).words.map((w) => w.term), ["foreign"]);
+  assert.equal(pendingFlag(ctx), true);
+  assert.match(ctx.status, /中止して元のキーに戻しました。.*この端末の単語は送っていません/);
+  assert.ok(ctx.localStorage.getItem(MARK));
+});
+
+test("切り替えの読み込み中の発行失敗で切り替え前のキーへ戻ったら、確認待ちも解けて同期する", async () => {
+  const { ctx, requests } = legacySwitchSandbox();
+  Object.assign(ctx, { generateSyncId: () => NEW_KEY, updateSyncBadge() {} });
+  vm.runInContext(extractFunction("issueNewSyncId"), ctx);
+  const realFetch = ctx.fetch;
+  ctx.fetch = (endpoint, options) => {
+    if (options.method === "PUT") return Promise.reject(new Error("offline"));
+    return String(endpoint).includes(FOREIGN) ? new Promise(() => {}) : realFetch(endpoint, options);
+  };
+  ctx.adoptForeignSyncId(FOREIGN);
+  await Promise.resolve();
+  await ctx.issueNewSyncId();
+  assert.equal(pendingFlag(ctx), false);
+  assert.ok(requests.some(([method, key]) => method === "GET" && key === LEGACY));
+});
+
+for (const op of ["forcePushOverwrite", "forcePullReplace"]) {
+  test(`確認待ちで ${op} が成功したら、印を消して定期取得を再開し、以後の編集を送る`, async () => {
+    const { ctx, states, requests } = await unconfirmed();
+    ctx.offerUndo = () => {};
+    vm.runInContext(extractFunction("forcePullReplace"), ctx);
+    await ctx[op]();
+    assert.equal(pendingFlag(ctx), false);
+    assert.equal(ctx.polls, 1);
+    assert.equal(ctx.localStorage.getItem(MARK), null);
+    requests.length = 0;
+    await editAndWait(ctx);
+    assert.deepEqual(requests.map(([method, key]) => [method, key]), [["PUT", FOREIGN]]);
+    assert.ok(states.get(FOREIGN).words.some((w) => w.term === "edited"));
+  });
+}
+
+test("確認待ちの過去の版の復元は始めない", async () => {
+  const { ctx, requests } = await unconfirmed();
+  await ctx.restoreFromRevision(1);
+  assert.deepEqual(requests, []);
+  assert.match(ctx.status, /この端末の単語は送っていません/);
+  assert.deepEqual(ctx.appState.words.map((w) => w.term), ["mine"]);
+});
+
+function loadUndo(ctx) {
+  Object.assign(ctx, {
+    UNDO_STORAGE_KEY: "undo", UNDO_EPOCH_KEY: "epoch",
+    undoSignature: (state) => JSON.stringify(state.words), setStatus: (m) => { ctx.undoStatus = m; }, setV2JoinUndoVisible() {},
+    mergeTrashPurges: () => ({}), trashKeyForWord: (word) => word?.term,
+  });
+  vm.runInContext([
+    "let undoSnapshot = null, undoAfterSignature = null, undoCreatedAt = 0, undoTarget = null, undoEpoch = null, undoPrevious;",
+    "let undoInFlight = false, undoSuspended = false, undoClaimToken = null, awaitingFirstWord = false;",
+    ...["nonNegativeNumber", "snapshotState", "readUndoEpoch", "currentUndoTarget", "offerUndo", "storeUndo", "clearUndo", "withdrawStaleUndo",
+      "readUndoPrevious", "readLocalUndoRecordMeta", "resumeAfterUndoSyncSwitch", "performUndoOnce", "performUndo",
+      "putSyncSwitchMark"].map(extractFunction),
+  ].join("\n"), ctx);
+}
+
+// 再読込と同じく、端末に保存した控えから読み直す
+const reloadUndo = (ctx) => vm.runInContext(
+  "({ after: undoAfterSignature, createdAt: undoCreatedAt, target: undoTarget, epoch: undoEpoch, previous: undoPrevious } = readLocalUndoRecordMeta())", ctx);
+
+async function replacedWhilePending() {
+  const box = await unconfirmed();
+  const { ctx } = box;
+  loadUndo(ctx);
+  vm.runInContext(extractFunction("forcePullReplace"), ctx);
+  const mark = ctx.localStorage.getItem(MARK);
+  await ctx.forcePullReplace();
+  box.requests.length = 0;
+  return { ...box, mark };
+}
+
+test("確認待ちの置き換えを元に戻すと、印と確認待ちも戻り、戻した単語は送らない（控えを読み直しても）", async () => {
+  const { ctx, states, requests, mark } = await replacedWhilePending();
+  reloadUndo(ctx);
+  await ctx.performUndo();
+  await settle();
+  assert.deepEqual(ctx.appState.words.map((w) => w.term), ["mine"]);
+  assert.equal(pendingFlag(ctx), true);
+  assert.equal(ctx.syncState.connected, false);
+  assert.equal(ctx.localStorage.getItem(MARK), mark);
+  await ctx.pullWordsnapState();
+  await editAndWait(ctx);
+  assert.deepEqual(requests, []);
+  assert.deepEqual(states.get(FOREIGN).words.map((w) => w.term), ["foreign"]);
+});
+
+test("確認待ちへ戻す取り消しを端末に保存できなければ、印も確認待ちも戻す前のままにする", async () => {
+  const { ctx } = await replacedWhilePending();
+  ctx.saveFails = true;
+  ctx.idb = { set: async () => false };
+  const polls = ctx.polls;
+  await ctx.performUndo();
+  assert.deepEqual(ctx.appState.words.map((w) => w.term), ["foreign"]);
+  assert.equal(pendingFlag(ctx), false);
+  assert.equal(ctx.localStorage.getItem(MARK), null);
+  assert.equal(ctx.syncState.connected, true);
+  assert.equal(ctx.polls, polls + 1);
+});
+
+test("印の無い以前の控えは、これまでどおり確認待ちにせず戻す", async () => {
+  const { ctx } = await replacedWhilePending();
+  const record = JSON.parse(ctx.localStorage.getItem("undo"));
+  delete record.previous.switchMark;
+  ctx.localStorage.setItem("undo", JSON.stringify(record));
+  reloadUndo(ctx);
+  await ctx.performUndo();
+  assert.deepEqual(ctx.appState.words.map((w) => w.term), ["mine"]);
+  assert.equal(pendingFlag(ctx), false);
+  assert.equal(ctx.localStorage.getItem(MARK), null);
+});
+
+async function joinedWhilePending() {
+  const { ctx, states, requests } = await unconfirmed();
+  loadUndo(ctx);
+  const mark = ctx.localStorage.getItem(MARK);
+  let credential = null;
+  states.set(ROOM, { words: [{ term: "room" }], decks: [], deletions: {}, trash: [] });
+  Object.assign(ctx, {
+    getActiveV2Credential: () => credential, readV2Credential: () => credential,
+    writeV2Credential: (c) => { credential = c; return c; }, preserveV2NativeProvenance: (c) => c,
+    renderV2CredentialUi() {}, startSyncForFirstWord() {}, setV2Busy() {}, setV2Status() {},
+    setRestoreHistoryStatus() {}, defaultState: () => ({ words: [] }),
+    // 元に戻す側の資格情報の外し方
+    idb: { set: async () => true, get: async () => undefined, delete: async () => true },
+    acquireIdentityClaim: async () => "t", releaseIdentityClaim() {}, backupActiveV2Credential() {},
+    v2Fetch: async (url, options) => ctx.fetch(url, options),
+    readJsonResponse: async (response) => response.json(),
+  });
+  const realFetch = ctx.fetch;
+  ctx.fetch = async (...args) => ({ status: 200, ...(await realFetch(...args)) });
+  const { removeItem } = ctx.localStorage;
+  ctx.localStorage.removeItem = (k) => { if (k === ctx.SYNC_V2_CREDENTIAL_KEY) credential = null; removeItem(k); };
+  vm.runInContext(["activateV2Credential", "adoptV2Room", "applyUndoCredential", "prepareUndoSyncSwitch"].map(extractFunction).join("\n"), ctx);
+  await ctx.adoptV2Room({ roomId: ROOM, secret: "s", status: "pending" });
+  return { ctx, states, requests, mark, room: () => credential };
+}
+
+test("確認待ちで引き継ぎコードの部屋に合流すると送れるようになり、元に戻すと確認待ちに戻って送らない", async () => {
+  const { ctx, requests, mark, room } = await joinedWhilePending();
+  assert.equal(pendingFlag(ctx), false);
+  requests.length = 0;
+  await editAndWait(ctx);
+  assert.deepEqual(requests.map(([method, key]) => [method, key]), [["PUT", ROOM]]);
+
+  // 取り消しは、合流の直後の内容でだけ受け付ける
+  ctx.appState.words.pop();
+  requests.length = 0;
+  await ctx.performUndo();
+  assert.equal(room(), null, ctx.undoStatus);
+  assert.deepEqual(ctx.appState.words.map((w) => w.term), ["mine"]);
+  assert.equal(pendingFlag(ctx), true);
+  assert.equal(ctx.localStorage.getItem(MARK), mark);
+  await ctx.pullWordsnapState();
+  await editAndWait(ctx);
+  assert.deepEqual(requests, []);
+});
+
+test("何も無い端末の参加で最初の取得に失敗したら、確認待ちにせず、通信が戻れば同期する", async () => {
+  const { ctx, requests } = await unconfirmed({ words: [] });
+  assert.equal(pendingFlag(ctx), false);
+  assert.equal(ctx.polls, 1);
+  await ctx.pullWordsnapState({ silent: true });
+  assert.deepEqual(ctx.appState.words.map((w) => w.term), ["foreign"]);
+  requests.length = 0;
+  await editAndWait(ctx);
+  assert.deepEqual(requests.map(([method, key]) => [method, key]), [["PUT", FOREIGN]]);
+});
+
+test("確認待ちで同期バッジを押すと、案内のある設定を開く", () => {
+  assert.match(html, /syncBadge\?\.addEventListener[\s\S]{0,400}if \(confusionIdentityPending\) setActiveStep\("settings", \{ scroll: true \}\);\s*pullWordsnapState\(\);/);
+});
+
+// 確認待ち(B)のまま、別のキー(C)の取得を応答待ちにする
+function switchAgain(ctx) {
+  const realFetch = ctx.fetch;
+  const hung = `ws_${"c".repeat(32)}`;
+  ctx.fetch = (endpoint, options) => (String(endpoint).includes(hung) ? new Promise(() => {}) : realFetch(endpoint, options));
+  ctx.adoptForeignSyncId(hung);
+}
+
+test("確認待ちから別のキーを読み込み中の発行失敗は、印と確認待ちを切り替え前に戻し、読み込み直しても混ぜない", async () => {
+  const { ctx, states, requests } = await unconfirmed();
+  const mark = ctx.localStorage.getItem(MARK);
+  switchAgain(ctx);
+  await settle();
+  ctx.failPut = true;
+  await ctx.issueNewSyncId();
+  assert.equal(pendingFlag(ctx), true);
+  assert.equal(ctx.localStorage.getItem(MARK), mark);
+  assert.ok(!requests.some(([, key]) => key === FOREIGN));
+  reboot(ctx);
+  assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), `ws_${"9".repeat(60)}`);
+  assert.deepEqual(states.get(FOREIGN).words.map((w) => w.term), ["foreign"]);
+});
+
+test("確認待ちから別のキーを読み込み中に元のキーを選び直して失敗しても、読み込み直すと専用キーに戻る", async () => {
+  const { ctx } = await unconfirmed();
+  switchAgain(ctx);
+  await settle();
+  ctx.failGet = () => true;
+  await ctx.adoptForeignSyncId(FOREIGN);
+  await ctx.adoptForeignSyncId(FOREIGN); // 未送信の警告が出た場合の2回目
+  reboot(ctx);
+  assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), `ws_${"9".repeat(60)}`);
+});
+
+test("別のタブは、確認待ちの切り替え先を採用せず、混ぜず送らない", async () => {
+  const { ctx, states, requests } = await unconfirmed();
+  vm.runInContext("confusionIdentityPending = false", ctx); // 別のタブは確認待ちを知らない
+  Object.assign(ctx, { issueV2NativeCredential: async () => false, updateSyncBadge() {} });
+  vm.runInContext(["bootstrapNewUserIdentity", "startSyncWithEstablishedIdentity"].map(extractFunction).join("\n"), ctx);
+  await ctx.bootstrapNewUserIdentity({ foreignSyncId: "", identityDecisionDeferred: false });
+  await editAndWait(ctx);
+  assert.deepEqual(requests, []);
+  assert.deepEqual(states.get(FOREIGN).words.map((w) => w.term), ["foreign"]);
+  assert.match(ctx.status, /この端末の単語は送っていません/);
+  assert.ok(ctx.localStorage.getItem(MARK));
+});
+
+for (const field of ["deletions", "deckDeletions", "trashPurges"]) {
+  test(`削除の記録(${field})だけが残る端末は、何も無い端末として扱わず合流させない`, async () => {
+    const box = legacySwitchSandbox("");
+    const { ctx, requests } = box;
+    Object.assign(ctx.appState, { words: [], trash: [], [field]: { foreign: 1 } });
+    Object.assign(ctx, { startSyncPolling() {}, updateSyncBadge() {} });
+    ctx.failGet = () => true;
+    await ctx.adoptForeignSyncId(FOREIGN);
+    ctx.failGet = null;
+    requests.length = 0;
+    await ctx.pullWordsnapState({ silent: true });
+    assert.deepEqual(requests, []);
+    assert.ok(ctx.localStorage.getItem(MARK));
+    reboot(ctx);
+    assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), `ws_${"9".repeat(60)}`);
+  });
+}
+
+test("何も無い端末の参加の読み込みが別の操作で中断されても、確認待ちにならず定期取得が戻る", async () => {
+  const { ctx } = legacySwitchSandbox("");
+  Object.assign(ctx.appState, { words: [], trash: [] });
+  Object.assign(ctx, { polls: 0, startSyncPolling: () => { ctx.polls += 1; }, updateSyncBadge() {} });
+  let abort;
+  ctx.fetch = () => new Promise((_, reject) => { abort = reject; });
+  const joining = ctx.adoptForeignSyncId(FOREIGN);
+  await settle();
+  assert.equal(pendingFlag(ctx), false);
+  ctx.bumpSyncRequestGen(); // 「他の端末に合わせる」などの割り込み
+  abort(new Error("aborted"));
+  await joining;
+  assert.equal(ctx.polls, 1);
+});
+
+test("確認待ちへ戻す取り消しで印を書けなければ、単語も同期先も確認待ちも変えない", async () => {
+  const { ctx } = await replacedWhilePending();
+  const { setItem } = ctx.localStorage;
+  ctx.localStorage.setItem = (k, v) => {
+    if (k === MARK) throw new Error("quota");
+    setItem(k, v);
+  };
+  await ctx.performUndo();
+  assert.deepEqual(ctx.appState.words.map((w) => w.term), ["foreign"]);
+  assert.equal(pendingFlag(ctx), false);
+  assert.match(ctx.undoStatus, /同期の設定を保存できないため/);
+});
+
+test("確認待ちへ戻す取り消しで資格情報を外せなければ、書いた印を戻し、部屋の同期を続ける", async () => {
+  const { ctx, room } = await joinedWhilePending();
+  ctx.localStorage.removeItem(MARK); // 部屋の内容を保存できて、印が消えた後
+  const { removeItem } = ctx.localStorage;
+  ctx.localStorage.removeItem = (k) => {
+    if (k === ctx.SYNC_V2_CREDENTIAL_KEY) throw new Error("quota");
+    removeItem(k);
+  };
+  await ctx.performUndo();
+  assert.match(ctx.undoStatus, /同期の設定を保存できないため/);
+  assert.ok(room());
+  assert.equal(pendingFlag(ctx), false);
+  assert.equal(ctx.localStorage.getItem(MARK), null);
+});
+
+test("置き換えの保存が遅れて終わっても、「元に戻す」が書き戻した印を消さない", async () => {
+  const box = await unconfirmed();
+  const { ctx } = box;
+  loadUndo(ctx);
+  vm.runInContext(extractFunction("forcePullReplace"), ctx);
+  const mark = ctx.localStorage.getItem(MARK);
+  const { set } = ctx.idb;
+  let saved;
+  ctx.idb.set = () => new Promise((resolve) => { saved = resolve; });
+  await ctx.forcePullReplace();
+  const finishReplace = saved;
+  ctx.idb.set = set;
+  await ctx.performUndo();
+  finishReplace(true);
+  await settle();
+  assert.equal(ctx.localStorage.getItem(MARK), mark);
+});
+
+test("確認待ちで同じキーをもう一度読み込むと、置き換わって確認待ちが解け、前の単語は合流を選ぶまで送らない", async () => {
+  const { ctx, states, requests } = await unconfirmed();
+  ctx.failGet = () => true;
+  await ctx.adoptForeignSyncId(FOREIGN);
+  assert.equal(pendingFlag(ctx), true);
+  assert.match(ctx.status, /この端末の単語は送っていません/);
+  assert.ok(ctx.localStorage.getItem(MARK));
+  ctx.failGet = null;
+  await ctx.adoptForeignSyncId(FOREIGN);
+  assert.equal(pendingFlag(ctx), false);
+  assert.equal(ctx.localStorage.getItem(MARK), null);
+  assert.deepEqual(ctx.appState.words.map((w) => w.term), ["foreign"]);
+  assert.deepEqual(vm.runInContext("pendingSyncMergeOffer", ctx).snapshot.words.map((w) => w.term), ["mine"]);
+  assert.ok(requests.every(([method]) => method === "GET"));
+  assert.deepEqual(states.get(FOREIGN).words.map((w) => w.term), ["foreign"]);
+  assert.match(html, /id === syncRequestRoute\(\)\.legacyId && !confusionIdentityPending/);
+});
+
+test("確認待ちの上書きの送信中に足した編集も、続けて送る", async () => {
+  const { ctx, states } = await unconfirmed();
+  const realFetch = ctx.fetch;
+  ctx.fetch = async (...args) => {
+    ctx.fetch = realFetch;
+    const response = await realFetch(...args);
+    ctx.appState.words.push({ term: "during" });
+    ctx.scheduleSyncPush();
+    return response;
+  };
+  await ctx.forcePushOverwrite();
+  await ctx.clock.advance(20000);
+  assert.ok(states.get(FOREIGN).words.some((w) => w.term === "during"));
+});
+
+test("別のタブが「元に戻す」でいまの同期先の印を戻したら、このタブは止まり、戻した単語と印を消さない", async () => {
+  const { ctx } = legacySwitchSandbox(FOREIGN);
+  let listener;
+  ctx.window.addEventListener = (_, fn) => { listener = fn; };
+  Object.assign(ctx, { STORAGE_KEY: "state", storageWriteGeneration: 0, idb: { set: async () => true }, showRuntimeStorageWarning() {}, compactStateForStorage: (v) => v });
+  const start = html.indexOf('window.addEventListener("storage"');
+  vm.runInContext(`${extractFunction("persistAppState")}\n${html.slice(start, html.indexOf("\n});", start) + 4)}`, ctx);
+  const halted = () => vm.runInContext("syncTargetHalted", ctx);
+  // これから別のキーへ切り替えるタブの印では止めない（キーが変わった時に止まる）
+  ctx.localStorage.setItem(MARK, JSON.stringify({ from: FOREIGN, to: LEGACY }));
+  listener({ key: MARK });
+  assert.equal(halted(), false);
+  const mark = JSON.stringify({ from: "", to: FOREIGN });
+  ctx.localStorage.setItem(MARK, mark);
+  ctx.localStorage.setItem("state", "戻した単語");
+  listener({ key: MARK });
+  assert.equal(halted(), true);
+  await ctx.pullWordsnapState();
+  ctx.persistAppState();
+  await settle();
+  assert.equal(ctx.localStorage.getItem("state"), "戻した単語");
+  assert.equal(ctx.localStorage.getItem(MARK), mark);
+});
+
+test("確認待ちの読み込み直しで、端末の保存をまだ読めていなくても、切り替え先には戻らない", async () => {
+  const { ctx } = await unconfirmed();
+  ctx.appState = { words: [], trash: [], decks: [] };
+  reboot(ctx);
+  assert.equal(ctx.localStorage.getItem(ctx.SYNC_ID_KEY), `ws_${"9".repeat(60)}`);
+});
+
+test("起動時は、切り替えの途中を片付けてから URL のキーを読む（戻せずに消したキーを採用し直さない）", () => {
+  const init = extractFunction("initWordsnapSync");
+  assert.ok(init.indexOf("recoverInterruptedSyncSwitch();") < init.indexOf("new URLSearchParams("));
+});
+
+test("確認待ちの置き換えを元に戻すとき、切り替え先の完全削除・削除・訳の変更は当てない", async () => {
+  const { ctx } = await replacedWhilePending();
+  const revived = [];
+  Object.assign(ctx, {
+    mergeTrashPurges: ([, current]) => current,
+    reviveRestoredWords: (_, deletions) => revived.push(copy(deletions)),
+    reviveRestoredDecks: (_, deletions, decks) => revived.push(copy(deletions), copy(decks)),
+    reviveRestoredMeanings: () => revived.push("訳"),
+  });
+  Object.assign(ctx.appState, { trashPurges: { mine: 9 }, deletions: { mine: 9 }, deckDeletions: { d: 9 }, decks: [{ id: "d" }] });
+  vm.runInContext("undoAfterSignature = undoSignature(appState)", ctx);
+  await ctx.performUndo();
+  assert.deepEqual(ctx.appState.words.map((w) => w.term), ["mine"], ctx.undoStatus);
+  assert.deepEqual(revived, [{}, {}, []]);
+  assert.deepEqual(copy(ctx.appState.trashPurges), {});
 });
