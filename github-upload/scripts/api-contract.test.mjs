@@ -609,11 +609,23 @@ test("届いた gzip は検証後そのまま保存し、表記ゆれや余分�
   for (const [label, odd] of [
     ["空白入りの base64", `${sent.slice(0, 8)}\n${sent.slice(8)}`],
     ["整形された JSON", gzipSync(JSON.stringify(state, null, 2)).toString("base64")],
-    ["2つに分かれた gzip", Buffer.concat([gzipSync(json.slice(0, 20), { level: 1 }), gzipSync(json.slice(20), { level: 1 })]).toString("base64")],
   ]) {
     const result = await stored(odd);
     assert.notEqual(result, odd, label);
     assert.equal(gunzipSync(Buffer.from(result, "base64")).toString(), json, label);
+  }
+
+  // 2つに分かれた gzip は、展開できる環境では作り直し、断る環境（Node 24.24 など）では何も保存しない
+  const split = Buffer.concat([gzipSync(json.slice(0, 20), { level: 1 }), gzipSync(json.slice(20), { level: 1 })]).toString("base64");
+  const db = new FakeD1();
+  const { response } = await requestApi(db, { method: "PUT", body: { stateGz: split, format: "gzip-base64" } });
+  if (response.status === 200) {
+    const result = JSON.parse(db.rows.get(LEGACY_SYNC_ID).state).__gz;
+    assert.notEqual(result, split);
+    assert.equal(gunzipSync(Buffer.from(result, "base64")).toString(), json);
+  } else {
+    assert.equal(response.status, 400);
+    assert.equal(db.calls.length, 0);
   }
 });
 
